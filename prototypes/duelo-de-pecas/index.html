@@ -1,0 +1,1103 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: Transformar captura em duelo com HP deixa o xadrez mais interessante, ou só mais aleatório? -->
+<!-- Date: 2026-12-10 -->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duelo de Peças</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0b11; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; margin: 0 auto; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script>
+'use strict';
+// Duelo de Peças: chess where every capture is a duel of attack, defence, crit and HP,
+// and a deck of passive skill cards picked before the match changes the pieces.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;
+const W = 1280, H = 720;
+const PIXEL = false;            // crisp text at 1280x720; the pieces are pixel sprites drawn unsmoothed
+const FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+const TITLE = 'Duelo de Peças';
+const CONTROLS = [
+  'Mouse: clique numa peça sua, depois numa casa iluminada',
+  'Passe o mouse num alvo vermelho: prévia do duelo',
+  'Teclado: setas movem o cursor, Espaço seleciona e joga',
+  'T: mostrar ameaças   ·   M: som',
+];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+const CHEAP = params.get('render') === 'cheap';
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+let fxSeed = 99; // visual-only randomness (sparks), kept apart from gameplay rolls
+function fxRand() { fxSeed = (fxSeed * 1103515245 + 12345) & 0x7fffffff; return fxSeed / 0x7fffffff; }
+const events = [];
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let viewScale = 1;
+function fit() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = PIXEL ? Math.max(1, Math.floor(k)) : k;
+  const r = PIXEL ? 1 : s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  canvas.style.imageRendering = PIXEL ? 'pixelated' : 'auto';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = !PIXEL;
+  viewScale = s;
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', weight = '') {
+  ctx.fillStyle = c; ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function textO(s, x, y, size, c, weight = 'bold') { // outlined, for numbers over the board
+  ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = '#120c08';
+  ctx.strokeText(s, x, y); ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function wrap(s, maxW, size, weight = '') {
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  const words = s.split(' '), lines = []; let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = k => 1 - Math.pow(1 - k, 3);
+const pct = v => `${Math.round(v * 100)}%`;
+
+// ---- Input: keys by position (event.code), mouse in logical pixels ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', () => startAudio());
+addEventListener('blur', () => down.clear());
+const mouse = { x: -1, y: -1, moved: false, clicks: [] };
+function toLogical(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+canvas.addEventListener('pointermove', e => { const p = toLogical(e); mouse.x = p.x; mouse.y = p.y; mouse.moved = true; });
+canvas.addEventListener('pointerdown', e => { const p = toLogical(e); mouse.x = p.x; mouse.y = p.y; mouse.moved = true; mouse.clicks.push({ ...p, up: false }); });
+canvas.addEventListener('pointerup', e => { const p = toLogical(e); mouse.clicks.push({ ...p, up: true }); });
+
+// ---- Audio --------------------------------------------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, delay = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+const snd = {
+  select() { tone(520, 0.05, 'triangle', 0.15); },
+  move() { tone(330, 0.07, 'triangle', 0.25); tone(196, 0.08, 'square', 0.06, 0.03); },
+  hit() { tone(140, 0.12, 'square', 0.22); tone(85, 0.2, 'sawtooth', 0.18); },
+  crit() { tone(880, 0.08, 'square', 0.18); tone(1320, 0.14, 'square', 0.14, 0.06); tone(1760, 0.12, 'triangle', 0.1, 0.12); },
+  kill() { tone(70, 0.35, 'triangle', 0.35); tone(55, 0.4, 'sawtooth', 0.12, 0.05); },
+  card() { tone(660, 0.06, 'triangle', 0.15); tone(990, 0.08, 'triangle', 0.1, 0.05); },
+  win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.35, 'square', 0.16, i * 0.15)); },
+  lose() { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.4, 'triangle', 0.2, i * 0.2)); },
+};
+
+// ---- Pieces: names, attributes, sprites ---------------------------------------------------
+const KEY = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const NAMES = { p: 'Peão', n: 'Cavalo', b: 'Bispo', r: 'Torre', q: 'Dama', k: 'Rei' };
+const opp = s => (s === 'w' ? 'b' : 'w');
+const sqName = sq => 'abcdefgh'[sq & 7] + (8 - (sq >> 3));
+
+// 16x16 pixel sprites. o outline, b base, l light, d shade, a accent.
+const SPRITES = {
+  p: ['................', '................', '................', '......oooo......', '.....ollbbo.....',
+      '.....olbbdo.....', '......obdo......', '.....oaaaao.....', '......olbo......', '......olbo......',
+      '.....olbbdo.....', '....olbbbbdo....', '...oaaaaaaaao...', '...olbbbbbbdo...', '...oddddddddo...',
+      '....oooooooo....'],
+  r: ['................', '..ooo.oooo.ooo..', '..olooolbooodo..', '..ollbbbbbbddo..', '...oaaaaaaaao...',
+      '....olbbbbdo....', '....olbbbbdo....', '....olbobbdo....', '....olbobbdo....', '....olbbbbdo....',
+      '....olbbbbdo....', '...olbbbbbbdo...', '...oaaaaaaaao...', '..olbbbbbbbbdo..', '..oddddddddddo..',
+      '...oooooooooo...'],
+  n: ['................', '.......oo.o.....', '......olbobo....', '.....olbbbbdo...', '....olbobbbbdo..',
+      '...olbbbbbbbdo..', '..olbbbbbbbbbdo.', '..oddoolbbbbbdo.', '...oo.olbbbbbdo.', '......olbbbbdo..',
+      '.....olbbbbbdo..', '.....olbbbbbdo..', '...oaaaaaaaaao..', '...olbbbbbbbdo..', '...odddddddddo..',
+      '....ooooooooo...'],
+  b: ['.......oo.......', '......olbo......', '.......oo.......', '......olbo......', '.....olbodo.....',
+      '....olbobddo....', '....olbbbbdo....', '.....olbbdo.....', '......oaao......', '......olbo......',
+      '.....olbbdo.....', '....olbbbbdo....', '...oaaaaaaaao...', '...olbbbbbbdo...', '...oddddddddo...',
+      '....oooooooo....'],
+  q: ['.......oo.......', '......oaao......', '..o..o.oo.o..o..', '..oaoalbbdaoao..', '..olbbbbbbbbdo..',
+      '...oaaaaaaaao...', '....olbbbbdo....', '.....olbbdo.....', '.....olbbdo.....', '....olbbbbdo....',
+      '....olbbbbdo....', '...olbbbbbbdo...', '..oaaaaaaaaaao..', '..olbbbbbbbbdo..', '..oddddddddddo..',
+      '...oooooooooo...'],
+  k: ['.......oo.......', '......oaao......', '.....oaaaao.....', '......oaao......', '.....oooooo.....',
+      '....olbbbbdo....', '...olbbaabbdo...', '...olbbbbbbdo...', '....olbbbbdo....', '.....olbbdo.....',
+      '.....olbbdo.....', '....olbbbbdo....', '...oaaaaaaaao...', '..olbbbbbbbbdo..', '..oddddddddddo..',
+      '...oooooooooo...'],
+};
+const PAL = {
+  w: { o: '#3b2a1a', b: '#e9dcc0', l: '#fff7e6', d: '#b9a37c', a: '#d9a531' },  // ivory and gold
+  b: { o: '#07050b', b: '#3a3046', l: '#6f5d82', d: '#1f1828', a: '#c8283c' },  // obsidian and crimson
+};
+const spriteCache = {};
+function sprite(type, side) {
+  const k = type + side;
+  if (spriteCache[k]) return spriteCache[k];
+  const cv = document.createElement('canvas'); cv.width = 16; cv.height = 16;
+  const g = cv.getContext('2d'), pal = PAL[side];
+  SPRITES[type].forEach((row, y) => {
+    for (let x = 0; x < 16; x++) {
+      const ch = row[x];
+      if (!ch || ch === '.') continue;
+      g.fillStyle = pal[ch]; g.fillRect(x, y, 1, 1);
+    }
+  });
+  return (spriteCache[k] = cv);
+}
+function drawSprite(type, side, x, y, scale = 4, alpha = 1, rot = 0) { // x, y: center
+  ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingEnabled = false;
+  ctx.translate(Math.round(x), Math.round(y)); if (rot) ctx.rotate(rot);
+  ctx.drawImage(sprite(type, side), -8 * scale, -8 * scale, 16 * scale, 16 * scale);
+  ctx.restore();
+}
+
+// ---- Skill cards (passive, per piece type) -------------------------------------------------
+const CARDS = [
+  { id: 'feroz', name: 'Cavaleiros Ferozes', icon: 'n', text: () => `Cavalos +${tune.card_feroz_atk} de ataque.` },
+  { id: 'muralha', name: 'Muralhas Vivas', icon: 'r', text: () => `Torres +${tune.card_muralha_def} de defesa.` },
+  { id: 'fe', name: 'Fé Afiada', icon: 'b', text: () => `Bispos +${pct(tune.card_fe_crit)} de chance de crítico.` },
+  { id: 'milicia', name: 'Milícia Teimosa', icon: 'p', text: () => `Peões +${tune.card_milicia_hp} de HP.` },
+  { id: 'vampira', name: 'Dama Vampira', icon: 'q', text: () => `A Dama se cura em ${pct(tune.card_vampira_heal)} do dano que causa.` },
+  { id: 'escudo', name: 'Guarda Real', icon: 'k', text: () => `Peças vizinhas ao seu Rei +${tune.card_escudo_def} de defesa.` },
+  { id: 'retal', name: 'Retaliação', icon: 'r', text: () => `Torres e Dama revidam com dano x${tune.card_retal_mult}.` },
+  { id: 'fantasma', name: 'Golpe Fantasma', icon: 'n', text: () => 'Cavalos atacam sem sofrer revide.' },
+  { id: 'recup', name: 'Bálsamo', icon: 'b', text: () => `Após cada lance seu, peças feridas recuperam ${tune.card_recup_hp} HP.` },
+  { id: 'gloria', name: 'Sede de Glória', icon: 'p', text: () => `Ao eliminar, a peça ganha +${tune.card_gloria_atk} de ataque para sempre.` },
+];
+const CARD = Object.fromEntries(CARDS.map(c => [c.id, c]));
+const READY_DECK = ['feroz', 'milicia', 'muralha', 'gloria'];
+const LEVELS = [
+  { name: 'Fácil', depth: 1, noise: () => tune.ai_noise_easy, blunder: () => tune.ai_blunder_easy },
+  { name: 'Médio', depth: 2, noise: () => tune.ai_noise_medium, blunder: () => tune.ai_blunder_medium },
+  { name: 'Difícil', depth: 2, noise: () => tune.ai_noise_hard, blunder: () => 0 },
+];
+const settings = { deck: READY_DECK.slice(), level: 1 };
+
+// ---- Attributes ---------------------------------------------------------------------------
+const base = (t, k) => tune[`${KEY[t]}_${k}`];
+function maxHp(p, cards) {
+  let h = base(p.type, 'hp');
+  if (p.type === 'p' && cards[p.side].includes('milicia')) h += tune.card_milicia_hp;
+  return h;
+}
+function nearKing(board, sq, side) {
+  const r = sq >> 3, c = sq & 7;
+  for (const [dr, dc] of K_OFF) {
+    const rr = r + dr, cc = c + dc;
+    if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+    const q = board[rr * 8 + cc];
+    if (q && q.side === side && q.type === 'k') return true;
+  }
+  return false;
+}
+/** Effective attributes of the piece on sq, with its owner's cards applied. */
+function statsAt(board, sq, cards) {
+  const p = board[sq], c = cards[p.side];
+  let atk = base(p.type, 'atk') + p.bonus, def = base(p.type, 'def'), crit = base(p.type, 'crit');
+  if (p.type === 'n' && c.includes('feroz')) atk += tune.card_feroz_atk;
+  if (p.type === 'r' && c.includes('muralha')) def += tune.card_muralha_def;
+  if (p.type === 'b' && c.includes('fe')) crit += tune.card_fe_crit;
+  if (p.type !== 'k' && c.includes('escudo') && nearKing(board, sq, p.side)) def += tune.card_escudo_def;
+  return { atk, def, crit: clamp01(crit), max: maxHp(p, cards) };
+}
+
+// ---- Duel -------------------------------------------------------------------------------
+/** The numbers of a duel before it is rolled: strike, crit strike, counter, crit counter. */
+function duelPlan(board, from, capSq, cards) {
+  const A = statsAt(board, from, cards), D = statsAt(board, capSq, cards);
+  const pa = board[from], pd = board[capSq];
+  const hit = Math.max(tune.min_damage, A.atk + tune.attack_bonus - D.def);
+  let ctr = Math.max(tune.min_damage, D.atk - A.def);
+  const retal = (pd.type === 'r' || pd.type === 'q') && cards[pd.side].includes('retal');
+  if (retal) ctr = Math.round(ctr * tune.card_retal_mult);
+  return {
+    A, D, hit, hitC: Math.round(hit * tune.crit_mult), ctr, ctrC: Math.round(ctr * tune.crit_mult), retal,
+    canCounter: !(pa.type === 'n' && cards[pa.side].includes('fantasma')),
+  };
+}
+/** Every way a duel can end, each with its probability. */
+function duelOutcomes(board, mv, cards) {
+  const P = duelPlan(board, mv.from, mv.capSq, cards), pd = board[mv.capSq], out = [];
+  for (const crit of [false, true]) {
+    const pc = crit ? P.A.crit : 1 - P.A.crit;
+    if (pc <= 0) continue;
+    const dmg = crit ? P.hitC : P.hit, kill = pd.hp - dmg <= 0;
+    if (kill || !P.canCounter) { out.push({ p: pc, crit, dmg, kill, counter: null }); continue; }
+    for (const cc of [false, true]) {
+      const pcc = cc ? P.D.crit : 1 - P.D.crit;
+      if (pcc <= 0) continue;
+      out.push({ p: pc * pcc, crit, dmg, kill: false, counter: { crit: cc, dmg: cc ? P.ctrC : P.ctr } });
+    }
+  }
+  return out;
+}
+function rollDuel(board, mv, cards) {
+  const ocs = duelOutcomes(board, mv, cards); let r = rng();
+  for (const oc of ocs) { if (r < oc.p) return oc; r -= oc.p; }
+  return ocs[ocs.length - 1];
+}
+
+// ---- Chess rules -------------------------------------------------------------------------
+const N_OFF = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+const K_OFF = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+const DIAG = [[-1, -1], [-1, 1], [1, -1], [1, 1]], ORTH = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
+function attacked(board, sq, by) {
+  const r = sq >> 3, c = sq & 7;
+  const pr = by === 'w' ? r + 1 : r - 1;
+  if (pr >= 0 && pr < 8) for (const dc of [-1, 1]) {
+    const cc = c + dc; if (cc < 0 || cc > 7) continue;
+    const q = board[pr * 8 + cc]; if (q && q.side === by && q.type === 'p') return true;
+  }
+  for (const [offs, t] of [[N_OFF, 'n'], [K_OFF, 'k']]) for (const [dr, dc] of offs) {
+    const rr = r + dr, cc = c + dc; if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+    const q = board[rr * 8 + cc]; if (q && q.side === by && q.type === t) return true;
+  }
+  for (const [dirs, t] of [[DIAG, 'b'], [ORTH, 'r']]) for (const [dr, dc] of dirs) {
+    let rr = r + dr, cc = c + dc;
+    while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+      const q = board[rr * 8 + cc];
+      if (q) { if (q.side === by && (q.type === t || q.type === 'q')) return true; break; }
+      rr += dr; cc += dc;
+    }
+  }
+  return false;
+}
+const kingSq = (board, side) => board.findIndex(p => p && p.side === side && p.type === 'k');
+const inCheck = (board, side) => { const k = kingSq(board, side); return k >= 0 && attacked(board, k, opp(side)); };
+
+/** Pseudo-legal moves. A king is never a capture target: it falls only to checkmate. */
+function genMoves(board, side, ep) {
+  const out = [], add = (f, t, cap, flag = '') => out.push({ from: f, to: t, capSq: cap, flag });
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq]; if (!p || p.side !== side) continue;
+    const r = sq >> 3, c = sq & 7;
+    if (p.type === 'p') {
+      const d = side === 'w' ? -1 : 1, r1 = r + d;
+      if (r1 < 0 || r1 > 7) continue;
+      const t = r1 * 8 + c;
+      if (!board[t]) {
+        add(sq, t, -1);
+        const st = side === 'w' ? 6 : 1;
+        if (r === st && !board[(r + 2 * d) * 8 + c]) add(sq, (r + 2 * d) * 8 + c, -1);
+      }
+      for (const dc of [-1, 1]) {
+        const cc = c + dc; if (cc < 0 || cc > 7) continue;
+        const t2 = r1 * 8 + cc, q = board[t2];
+        if (q) { if (q.side !== side && q.type !== 'k') add(sq, t2, t2); } else if (t2 === ep) add(sq, t2, r * 8 + cc, 'ep');
+      }
+    } else if (p.type === 'n' || p.type === 'k') {
+      for (const [dr, dc] of (p.type === 'n' ? N_OFF : K_OFF)) {
+        const rr = r + dr, cc = c + dc; if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+        const t = rr * 8 + cc, q = board[t];
+        if (!q) add(sq, t, -1); else if (q.side !== side && q.type !== 'k') add(sq, t, t);
+      }
+      if (p.type === 'k' && !p.moved) {
+        const row = side === 'w' ? 7 : 0, o = opp(side);
+        if (sq === row * 8 + 4 && !attacked(board, sq, o)) {
+          const rk = board[row * 8 + 7], rq = board[row * 8];
+          if (rk && rk.type === 'r' && rk.side === side && !rk.moved && !board[row * 8 + 5] && !board[row * 8 + 6]
+            && !attacked(board, row * 8 + 5, o) && !attacked(board, row * 8 + 6, o)) add(sq, row * 8 + 6, -1, 'K');
+          if (rq && rq.type === 'r' && rq.side === side && !rq.moved && !board[row * 8 + 1] && !board[row * 8 + 2]
+            && !board[row * 8 + 3] && !attacked(board, row * 8 + 3, o) && !attacked(board, row * 8 + 2, o)) add(sq, row * 8 + 2, -1, 'Q');
+        }
+      }
+    } else {
+      const dirs = p.type === 'b' ? DIAG : p.type === 'r' ? ORTH : DIAG.concat(ORTH);
+      for (const [dr, dc] of dirs) {
+        let rr = r + dr, cc = c + dc;
+        while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+          const t = rr * 8 + cc, q = board[t];
+          if (!q) add(sq, t, -1);
+          else { if (q.side !== side && q.type !== 'k') add(sq, t, t); break; }
+          rr += dr; cc += dc;
+        }
+      }
+    }
+  }
+  return out;
+}
+/** Legal moves: judged as if every capture succeeds, so the king is safe when it does. */
+function legalMoves(board, side, ep) {
+  const o = opp(side), out = [];
+  for (const m of genMoves(board, side, ep)) {
+    const b = board.slice(), p = b[m.from];
+    b[m.to] = p; b[m.from] = null; if (m.flag === 'ep') b[m.capSq] = null;
+    const ks = p.type === 'k' ? m.to : kingSq(b, side);
+    if (ks < 0 || !attacked(b, ks, o)) out.push(m);
+  }
+  return out;
+}
+/** Apply a move with a rolled duel outcome (oc, or null for no duel). Returns {board, ep}. */
+function makeMove(board, ep, mv, oc, cards) {
+  const b = board.slice(), p = { ...b[mv.from] }, side = p.side;
+  let moved = true;
+  const heal = (pc, amount) => { if (pc.type === 'q' && cards[pc.side].includes('vampira')) pc.hp = Math.min(maxHp(pc, cards), pc.hp + Math.round(amount * tune.card_vampira_heal)); };
+  if (mv.capSq >= 0 && p.type !== 'k') {
+    const d = { ...b[mv.capSq] };
+    d.hp -= oc.dmg; heal(p, oc.dmg);
+    if (oc.kill) {
+      b[mv.capSq] = null;
+      if (cards[side].includes('gloria')) p.bonus += tune.card_gloria_atk;
+    } else {
+      moved = false;
+      if (oc.counter) { p.hp -= oc.counter.dmg; heal(d, oc.counter.dmg); }
+      b[mv.capSq] = d;
+    }
+  } else if (mv.capSq >= 0) b[mv.capSq] = null;
+  let nep = -1;
+  if (moved) {
+    b[mv.from] = null; p.moved = true;
+    if (p.type === 'p' && (mv.to < 8 || mv.to >= 56)) {
+      const frac = p.hp / maxHp(p, cards); p.type = 'q'; p.hp = Math.max(1, Math.round(frac * maxHp(p, cards)));
+    }
+    b[mv.to] = p;
+    const row = mv.to & ~7;
+    if (mv.flag === 'K') { b[row + 5] = { ...b[row + 7], moved: true }; b[row + 7] = null; }
+    if (mv.flag === 'Q') { b[row + 3] = { ...b[row], moved: true }; b[row] = null; }
+    if (p.type === 'p' && Math.abs(mv.to - mv.from) === 16) nep = (mv.from + mv.to) / 2;
+  } else b[mv.from] = p.hp > 0 ? p : null;
+  if (cards[side].includes('recup')) for (let i = 0; i < 64; i++) {
+    const q = b[i]; if (!q || q.side !== side) continue;
+    const m = maxHp(q, cards); if (q.hp < m) b[i] = { ...q, hp: Math.min(m, q.hp + tune.card_recup_hp) };
+  }
+  return { board: b, ep: nep };
+}
+function initialBoard(cards) {
+  const b = new Array(64).fill(null), back = 'rnbqkbnr';
+  let id = 0;
+  const put = (sq, type, side) => { const p = { type, side, hp: 0, bonus: 0, moved: false, id: id++ }; p.hp = maxHp(p, cards); b[sq] = p; };
+  for (let c = 0; c < 8; c++) {
+    put(c, back[c], 'b'); put(8 + c, 'p', 'b'); put(48 + c, 'p', 'w'); put(56 + c, back[c], 'w');
+  }
+  return b;
+}
+
+// ---- AI: expected value over duel outcomes, one or two plies -----------------------------
+function evalBoard(board, cards) { // positive is good for the AI (black)
+  let s = 0;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq]; if (!p || p.type === 'k') continue;
+    const r = sq >> 3, c = sq & 7;
+    let v = tune['value_' + p.type] * (0.45 + 0.55 * p.hp / maxHp(p, cards));
+    if (p.type === 'n' || p.type === 'b') v += 0.04 * ((3.5 - Math.abs(c - 3.5)) + (3.5 - Math.abs(r - 3.5)));
+    if (p.type === 'p') v += 0.06 * (p.side === 'b' ? r - 1 : 6 - r);
+    v += 0.15 * p.bonus / 2;
+    s += p.side === 'b' ? v : -v;
+  }
+  return s;
+}
+function expectAfter(board, ep, mv, cards, fn) {
+  if (mv.capSq >= 0 && board[mv.from].type !== 'k') {
+    let s = 0;
+    for (const oc of duelOutcomes(board, mv, cards)) s += oc.p * fn(makeMove(board, ep, mv, oc, cards));
+    return s;
+  }
+  return fn(makeMove(board, ep, mv, null, cards));
+}
+function leafValue(pos, cards) {
+  if (inCheck(pos.board, 'b') && !legalMoves(pos.board, 'b', pos.ep).length) return -1000;
+  return evalBoard(pos.board, cards);
+}
+function aiPick() {
+  const s = state, lv = LEVELS[s.level], cards = s.cards;
+  const late = s.ply >= tune.ai_ramp_ply;
+  const noise = lv.noise() * (late ? tune.ai_late_noise_factor : 1);
+  const scored = s.legal.map(mv => {
+    const v = expectAfter(s.board, s.ep, mv, cards, pos => {
+      const wl = legalMoves(pos.board, 'w', pos.ep);
+      if (!wl.length) return inCheck(pos.board, 'w') ? 1000 : 0;
+      if (lv.depth === 1) return evalBoard(pos.board, cards) + (inCheck(pos.board, 'w') ? 0.15 : 0);
+      let best = Infinity;
+      for (const wm of wl) {
+        const v2 = expectAfter(pos.board, pos.ep, wm, cards, p2 => leafValue(p2, cards));
+        if (v2 < best) best = v2;
+      }
+      return best;
+    });
+    return { mv, v: v + (rng() - 0.5) * 2 * noise };
+  });
+  scored.sort((a, b) => b.v - a.v);
+  if (!late && scored.length > 2 && rng() < lv.blunder()) return scored[1 + Math.floor(rng() * Math.min(3, scored.length - 1))].mv;
+  return scored[0].mv;
+}
+
+// ---- Match flow -------------------------------------------------------------------------
+let scene, state, matchNo = 0;
+const deckUI = { sel: READY_DECK.slice(), cur: 0 };
+function reset() {
+  seed = (Number(params.get('seed')) || CONFIG.seed) + matchNo * 7919; matchNo++;
+  const cards = { w: settings.deck.slice(), b: [] };
+  state = {
+    t: 0, score: 0, gained: '', board: initialBoard(cards), ep: -1, turn: 'w', ply: 0, cards, level: settings.level,
+    legal: [], phase: 'input', sel: -1, cursor: 52, anim: null, aiTimer: 0, log: [], fx: [], sparks: [], shake: 0,
+    lastMove: null, check: false, result: null, overT: 0, lost: { w: [], b: [] }, stats: { duels: 0, crits: 0, fails: 0 },
+    showThreats: false,
+  };
+  addLog('A partida começa. Você joga com as brancas.', 'sys');
+  startTurn();
+}
+function addLog(t, kind) { state.log.push({ t, kind }); if (state.log.length > 40) state.log.shift(); }
+function startTurn() {
+  const s = state;
+  s.legal = legalMoves(s.board, s.turn, s.ep); s.check = inCheck(s.board, s.turn); s.sel = -1;
+  if (!s.legal.length) { endGame(s.check ? opp(s.turn) : null, s.check ? 'Xeque-mate' : 'Afogamento'); return; }
+  if (s.board.every(p => !p || p.type === 'k')) { endGame(null, 'Só restaram os reis'); return; }
+  if (s.ply >= tune.max_plies) { endGame(null, 'Limite de lances'); return; }
+  if (s.check) addLog(s.turn === 'w' ? 'Seu Rei está em xeque!' : 'O Rei da IA está em xeque!', 'warn');
+  if (s.turn === 'b') { s.phase = 'ai'; s.aiTimer = tune.ai_delay; } else s.phase = 'input';
+}
+function endGame(winner, reason) {
+  const s = state;
+  s.result = { winner, reason }; s.phase = 'over'; s.overT = 0;
+  s.gained = winner === 'w' ? 'Vitória!' : winner === 'b' ? 'Derrota' : 'Empate';
+  addLog(`${s.gained} ${reason}.`, winner === 'w' ? 'w' : 'warn');
+  events.push({ type: 'end', winner, reason });
+  if (winner === 'w') snd.win(); else snd.lose();
+}
+function commitMove(mv) {
+  const s = state, a = s.board[mv.from];
+  const duel = mv.capSq >= 0 && a.type !== 'k';
+  const oc = duel ? rollDuel(s.board, mv, s.cards) : null;
+  const res = makeMove(s.board, s.ep, mv, oc, s.cards);
+  const C = oc && oc.counter ? tune.anim_counter : 0;
+  s.anim = {
+    mv, oc, res, duel, t: 0, fired: 0, L: tune.anim_lunge, H: tune.anim_hold, C, R: tune.anim_return,
+    total: duel ? tune.anim_lunge + tune.anim_hold + C + tune.anim_return : tune.anim_move,
+    att: { ...a }, def: mv.capSq >= 0 ? { ...s.board[mv.capSq] } : null,
+  };
+  s.phase = 'anim'; s.sel = -1;
+  if (!duel) snd.move();
+}
+function sqCenter(sq) { return [BX + (sq & 7) * S + S / 2, BY + (sq >> 3) * S + S / 2]; }
+function popNumber(x, y, str, color, size) { state.fx.push({ x, y, str, color, size, t: 0, life: 1.1 }); }
+function burst(x, y, n, colors) {
+  for (let i = 0; i < n; i++) {
+    const a = fxRand() * Math.PI * 2, v = 80 + fxRand() * 260;
+    state.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80, t: 0, life: 0.4 + fxRand() * 0.5, c: colors[i % colors.length] });
+  }
+}
+function updateAnim(dt) {
+  const s = state, A = s.anim; A.t += dt;
+  if (A.duel) {
+    if (A.fired < 1 && A.t >= A.L) {
+      A.fired = 1; s.stats.duels++;
+      const [x, y] = sqCenter(A.mv.capSq);
+      if (A.oc.crit) { s.stats.crits++; popNumber(x, y - 30, `CRÍTICO! ${A.oc.dmg}`, '#ffcf3a', 30); burst(x, y, 26, ['#fff3b0', '#ffcf3a', '#ff8a2a']); snd.crit(); s.shake = 9; }
+      else { popNumber(x, y - 30, `-${A.oc.dmg}`, '#ffffff', 28); burst(x, y, 8, ['#fff3b0', '#c9bfa8']); s.shake = 4; }
+      snd.hit();
+      if (A.oc.kill) { popNumber(x, y + 6, 'ELIMINADO', '#ff6a5a', 18); snd.kill(); }
+    }
+    if (A.fired < 2 && A.oc.counter && A.t >= A.L + A.H) {
+      A.fired = 2;
+      const p = animAttacker(A);
+      if (A.oc.counter.crit) { popNumber(p.x, p.y - 30, `REVIDE CRÍTICO! ${A.oc.counter.dmg}`, '#ff9a3a', 24); burst(p.x, p.y, 20, ['#ffcf3a', '#ff8a2a', '#c8283c']); snd.crit(); s.shake = 8; }
+      else { popNumber(p.x, p.y - 30, `revide -${A.oc.counter.dmg}`, '#ffb0a0', 22); burst(p.x, p.y, 6, ['#ffb0a0']); s.shake = 3; }
+      snd.hit();
+      if (!A.res.board[A.mv.from]) { popNumber(p.x, p.y + 6, 'CAIU', '#ff6a5a', 18); snd.kill(); }
+    }
+  }
+  if (A.t >= A.total) finishMove();
+}
+function finishMove() {
+  const s = state, A = s.anim, mv = A.mv, a = A.att;
+  const who = a.side === 'w' ? 'Você' : 'IA';
+  if (A.duel) {
+    const d = A.def;
+    let line = `${who}: ${NAMES[a.type]} ataca ${NAMES[d.type]} (${A.oc.dmg}${A.oc.crit ? ' crítico' : ''})`;
+    if (A.oc.kill) { line += ' e elimina!'; s.lost[d.side].push(d.type); if (a.side === 'w') s.score++; }
+    else {
+      s.stats.fails++;
+      if (A.oc.counter) line += `, revide ${A.oc.counter.dmg}${A.oc.counter.crit ? ' crítico' : ''}`;
+      if (!A.res.board[mv.from]) { line += ': atacante cai!'; s.lost[a.side].push(a.type); }
+      else line += ': volta para casa.';
+    }
+    addLog(line, 'duel');
+    events.push({ type: 'duel', kill: A.oc.kill, crit: A.oc.crit });
+  } else {
+    let line = `${who}: ${NAMES[a.type]} ${sqName(mv.from)}-${sqName(mv.to)}`;
+    if (mv.flag === 'K' || mv.flag === 'Q') line = `${who}: roque`;
+    if (mv.capSq >= 0) { line += ` captura ${NAMES[A.def.type]}`; s.lost[A.def.side].push(A.def.type); if (a.side === 'w') s.score++; }
+    addLog(line, a.side);
+  }
+  const np = A.res.board[mv.to];
+  if (a.type === 'p' && np && np.type === 'q' && np.side === a.side) addLog(`${who}: Peão promovido a Dama!`, a.side);
+  s.board = A.res.board; s.ep = A.res.ep;
+  s.lastMove = { from: mv.from, to: A.duel && !A.oc.kill ? mv.capSq : mv.to };
+  s.anim = null; s.turn = opp(s.turn); s.ply++;
+  startTurn();
+}
+function animAttacker(A) {
+  const [fx, fy] = sqCenter(A.mv.from);
+  if (!A.duel) { const [tx, ty] = sqCenter(A.mv.to), k = ease(clamp01(A.t / A.total)); return { x: lerp(fx, tx, k), y: lerp(fy, ty, k), a: 1 }; }
+  const [tx, ty] = sqCenter(A.mv.capSq), reach = 0.55, t = A.t;
+  let k, x, y, a = 1;
+  if (t < A.L) k = ease(t / A.L) * reach;
+  else if (t < A.L + A.H + A.C) {
+    k = reach;
+    if (A.oc.counter && t >= A.L + A.H) k = reach - 0.18 * Math.sin(clamp01((t - A.L - A.H) / A.C) * Math.PI);
+  } else {
+    const u = ease(clamp01((t - A.L - A.H - A.C) / A.R));
+    if (A.oc.kill) {
+      const [ex, ey] = sqCenter(A.mv.to);
+      return { x: lerp(lerp(fx, tx, reach), ex, u), y: lerp(lerp(fy, ty, reach), ey, u), a: 1 };
+    }
+    k = reach * (1 - u);
+  }
+  x = lerp(fx, tx, k); y = lerp(fy, ty, k);
+  if (!A.oc.kill && !A.res.board[A.mv.from] && t >= A.L + A.H) a = 1 - clamp01((t - A.L - A.H) / (A.C + A.R));
+  return { x, y, a };
+}
+
+// ---- Play input -------------------------------------------------------------------------
+const BX = 320, BY = 40, S = 80;
+function squareAt(x, y) {
+  if (x < BX || y < BY || x >= BX + 8 * S || y >= BY + 8 * S) return -1;
+  return Math.floor((y - BY) / S) * 8 + Math.floor((x - BX) / S);
+}
+function movesFrom(sq) { return state.legal.filter(m => m.from === sq); }
+function actOn(sq) {
+  const s = state;
+  if (s.phase !== 'input' || sq < 0) return;
+  if (s.sel >= 0) {
+    const mv = movesFrom(s.sel).find(m => m.to === sq);
+    if (mv) { commitMove(mv); return; }
+  }
+  const p = s.board[sq];
+  if (p && p.side === 'w' && movesFrom(sq).length) { s.sel = sq; snd.select(); }
+  else s.sel = -1;
+}
+function updatePlay(dt) {
+  const s = state;
+  s.t += dt;
+  if (pressed('KeyT')) s.showThreats = !s.showThreats;
+  if (mouse.moved) { const sq = squareAt(mouse.x, mouse.y); if (sq >= 0) s.cursor = sq; mouse.moved = false; }
+  const r = s.cursor >> 3, c = s.cursor & 7;
+  if (pressed('ArrowUp')) s.cursor = Math.max(0, r - 1) * 8 + c;
+  if (pressed('ArrowDown')) s.cursor = Math.min(7, r + 1) * 8 + c;
+  if (pressed('ArrowLeft')) s.cursor = r * 8 + Math.max(0, c - 1);
+  if (pressed('ArrowRight')) s.cursor = r * 8 + Math.min(7, c + 1);
+  if (pressed('Space') || pressed('Enter')) actOn(s.cursor);
+  for (const cl of mouse.clicks) {
+    const sq = squareAt(cl.x, cl.y);
+    if (!cl.up) actOn(sq);
+    else if (s.phase === 'input' && s.sel >= 0 && sq >= 0 && sq !== s.sel && movesFrom(s.sel).some(m => m.to === sq)) actOn(sq); // a drag
+  }
+  if (s.phase === 'anim') updateAnim(dt);
+  else if (s.phase === 'ai') { s.aiTimer -= dt; if (s.aiTimer <= 0) commitMove(aiPick()); }
+  else if (s.phase === 'over') { s.overT += dt; if (s.overT >= tune.end_delay) scene = 'results'; }
+  for (const f of s.fx) { f.t += dt; f.y -= 34 * dt; }
+  s.fx = s.fx.filter(f => f.t < f.life);
+  for (const p of s.sparks) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 520 * dt; }
+  s.sparks = s.sparks.filter(p => p.t < p.life);
+  s.shake = Math.max(0, s.shake - 30 * dt);
+}
+
+// ---- Drawing: board, pieces, panels -------------------------------------------------------
+let boardTex = null;
+function makeBoardTex() {
+  const cv = document.createElement('canvas'); cv.width = 8 * S; cv.height = 8 * S;
+  const g = cv.getContext('2d'); let s = 1234;
+  const fr = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const light = (r + c) % 2 === 0, bc = light ? [201, 191, 168] : [112, 101, 90], x0 = c * S, y0 = r * S;
+    for (let py = 0; py < S; py += 4) for (let px = 0; px < S; px += 4) {
+      const n = (fr() - 0.5) * 16;
+      g.fillStyle = `rgb(${bc[0] + n | 0},${bc[1] + n | 0},${bc[2] + n | 0})`; g.fillRect(x0 + px, y0 + py, 4, 4);
+    }
+    g.fillStyle = 'rgba(255,240,210,0.16)'; g.fillRect(x0, y0, S, 4); g.fillRect(x0, y0, 4, S);
+    g.fillStyle = 'rgba(0,0,0,0.24)'; g.fillRect(x0, y0 + S - 4, S, 4); g.fillRect(x0 + S - 4, y0, 4, S);
+    if (fr() < 0.35) {
+      g.fillStyle = 'rgba(40,30,25,0.32)';
+      let cx = x0 + 8 + Math.floor(fr() * 14) * 4, cy = y0 + 8 + Math.floor(fr() * 8) * 4;
+      for (let k = 0; k < 6; k++) { g.fillRect(cx, cy, 4, 4); cx += fr() < 0.5 ? 4 : -4; cy += 4; }
+    }
+  }
+  return cv;
+}
+function drawTorch(x, y, t) {
+  ctx.fillStyle = '#2a2018'; ctx.fillRect(x - 6, y, 12, 26);       // handle
+  ctx.fillStyle = '#5a4636'; ctx.fillRect(x - 10, y - 4, 20, 8);    // cup
+  ctx.fillStyle = '#8a6a3a'; ctx.fillRect(x - 10, y - 4, 20, 2);
+  const f = Math.sin(t * 13) * 2 + Math.sin(t * 7.3) * 1.5;
+  ctx.fillStyle = '#ff7a1a'; ctx.fillRect(x - 8, y - 18 - f, 16, 14 + f);
+  ctx.fillStyle = '#ffb43a'; ctx.fillRect(x - 5, y - 24 - f, 10, 18 + f);
+  ctx.fillStyle = '#fff1a8'; ctx.fillRect(x - 2, y - 16 - f / 2, 4, 10);
+}
+function torchLight(x, y, rad, t) {
+  const k = 1 + Math.sin(t * 9) * 0.03;
+  const g = ctx.createRadialGradient(x, y, 10, x, y, rad * k);
+  g.addColorStop(0, 'rgba(255,170,80,0.22)'); g.addColorStop(1, 'rgba(255,140,60,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+}
+function hpBar(x, y, w, hp, max) {
+  const f = clamp01(hp / max);
+  ctx.fillStyle = '#120c08'; ctx.fillRect(x - 2, y - 2, w + 4, 10);
+  ctx.fillStyle = '#3a2a22'; ctx.fillRect(x, y, w, 6);
+  ctx.fillStyle = f > 0.6 ? '#5fd46a' : f > 0.3 ? '#f2c94c' : '#e2483c';
+  ctx.fillRect(x, y, Math.round(w * f), 6);
+  ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x, y, Math.round(w * f), 2);
+}
+function drawPieceAt(p, x, y, hp, alpha = 1, rot = 0, scale = 4) {
+  ctx.save(); ctx.globalAlpha = alpha * 0.4; ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.ellipse(x, y + 26, 24, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  drawSprite(p.type, p.side, x, y - 4, scale, alpha, rot);
+  if (alpha > 0.05 && rot === 0) hpBar(x - 28, y + 30, 56, hp, maxHp(p, state.cards));
+  if (p.bonus > 0 && alpha > 0.5) { // Sede de Glória stacks: a little gold chevron per stack
+    for (let i = 0; i < Math.min(3, p.bonus / tune.card_gloria_atk); i++) {
+      ctx.fillStyle = '#ffcf3a'; ctx.fillRect(x + 22, y - 30 + i * 7, 8, 3); ctx.fillRect(x + 24, y - 27 + i * 7, 4, 2);
+    }
+  }
+}
+function bracket(sq, color) {
+  const x = BX + (sq & 7) * S, y = BY + (sq >> 3) * S, L = 18, T = 5;
+  ctx.fillStyle = color;
+  for (const [cx, cy, sx, sy] of [[x, y, 1, 1], [x + S, y, -1, 1], [x, y + S, 1, -1], [x + S, y + S, -1, -1]]) {
+    ctx.fillRect(sx > 0 ? cx : cx - L, sy > 0 ? cy : cy - T, L, T);
+    ctx.fillRect(sx > 0 ? cx : cx - T, sy > 0 ? cy : cy - L, T, L);
+  }
+}
+function previewFor(sq) { // the hovered capture of the selected piece, if any
+  const s = state;
+  if (s.phase !== 'input' || s.sel < 0) return null;
+  const mv = movesFrom(s.sel).find(m => m.to === sq && m.capSq >= 0);
+  if (!mv) return null;
+  const a = s.board[mv.from];
+  if (a.type === 'k') return { mv, king: true };
+  const P = duelPlan(s.board, mv.from, mv.capSq, s.cards);
+  let pk = 0, pd = 0;
+  for (const oc of duelOutcomes(s.board, mv, s.cards)) {
+    if (oc.kill) pk += oc.p;
+    else if (!makeMove(s.board, s.ep, mv, oc, s.cards).board[mv.from]) pd += oc.p;
+  }
+  return { mv, P, pk, pd };
+}
+function drawBoard() {
+  const s = state;
+  if (!boardTex) boardTex = makeBoardTex();
+  const sh = s.shake ? Math.sin(s.t * 70) * s.shake : 0;
+  ctx.save(); ctx.translate(sh, sh * 0.5);
+  // frame
+  ctx.fillStyle = '#2b2330'; ctx.fillRect(BX - 14, BY - 14, 8 * S + 28, 8 * S + 28);
+  ctx.fillStyle = '#4a3b2c'; ctx.fillRect(BX - 8, BY - 8, 8 * S + 16, 8 * S + 16);
+  ctx.fillStyle = '#b8862e'; ctx.fillRect(BX - 4, BY - 4, 8 * S + 8, 8 * S + 8);
+  ctx.drawImage(boardTex, BX, BY);
+  // last move, check, threats
+  if (s.lastMove) for (const q of [s.lastMove.from, s.lastMove.to]) { ctx.fillStyle = 'rgba(240,196,80,0.28)'; ctx.fillRect(BX + (q & 7) * S, BY + (q >> 3) * S, S, S); }
+  if (s.check && s.phase !== 'over') {
+    const k = kingSq(s.board, s.turn), [x, y] = sqCenter(k);
+    const g = ctx.createRadialGradient(x, y, 6, x, y, S * 0.7);
+    g.addColorStop(0, 'rgba(255,60,50,0.75)'); g.addColorStop(1, 'rgba(255,60,50,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - S / 2, y - S / 2, S, S);
+  }
+  if (s.showThreats) for (let q = 0; q < 64; q++) {
+    const p = s.board[q];
+    if (p && p.side === 'w' && attacked(s.board, q, 'b')) { ctx.fillStyle = 'rgba(226,72,60,0.30)'; ctx.fillRect(BX + (q & 7) * S, BY + (q >> 3) * S, S, S); }
+  }
+  // selection and moves
+  if (s.sel >= 0) {
+    const x = BX + (s.sel & 7) * S, y = BY + (s.sel >> 3) * S;
+    ctx.strokeStyle = '#ffd34a'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, S - 4, S - 4);
+    for (const m of movesFrom(s.sel)) {
+      if (m.capSq >= 0) bracket(m.to, '#e2483c');
+      else {
+        const [cx, cy] = sqCenter(m.to);
+        ctx.fillStyle = 'rgba(10,30,40,0.5)'; ctx.fillRect(cx - 8, cy - 4, 16, 8); ctx.fillRect(cx - 4, cy - 8, 8, 16);
+        ctx.fillStyle = '#5fd4e6'; ctx.fillRect(cx - 6, cy - 2, 12, 4); ctx.fillRect(cx - 2, cy - 6, 4, 12);
+      }
+    }
+  }
+  // coordinates
+  for (let i = 0; i < 8; i++) {
+    text('abcdefgh'[i], BX + i * S + S - 10, BY + 7 * S + 12, 13, (7 + i) % 2 === 0 ? '#6a5f52' : '#d8ccb4', 'center', 'bold');
+    text(String(8 - i), BX + 9, BY + i * S + 11, 13, i % 2 === 0 ? '#6a5f52' : '#d8ccb4', 'center', 'bold');
+  }
+  // pieces
+  const A = s.anim;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = s.board[sq]; if (!p) continue;
+    if (A && sq === A.mv.from) continue;
+    const [x, y] = sqCenter(sq);
+    if (A && A.duel && sq === A.mv.capSq) {
+      let ox = 0, oy = 0, a = 1, rot = 0, hp = p.hp;
+      if (A.fired >= 1) hp = A.oc.kill ? 0 : A.res.board[sq].hp;
+      if (A.oc.kill && A.t >= A.L) { // knocked aside
+        const u = clamp01((A.t - A.L) / A.H), [fx, fy] = sqCenter(A.mv.from), dx = x - fx, dy = y - fy, n = Math.hypot(dx, dy) || 1;
+        ox = dx / n * 34 * u; oy = dy / n * 34 * u - 10 * Math.sin(u * Math.PI); a = 1 - u; rot = u * 1.2 * (dx >= 0 ? 1 : -1);
+      } else if (A.oc.counter && A.t >= A.L + A.H) {
+        const u = clamp01((A.t - A.L - A.H) / A.C), [fx, fy] = sqCenter(A.mv.from);
+        ox = (fx - x) * 0.22 * Math.sin(u * Math.PI); oy = (fy - y) * 0.22 * Math.sin(u * Math.PI);
+      }
+      if (rot) { drawSprite(p.type, p.side, x + ox, y + oy - 4, 4, a, rot); }
+      else drawPieceAt(p, x + ox, y + oy, hp, a);
+      continue;
+    }
+    let rot = 0;
+    if (s.phase === 'over' && s.result && s.result.winner && p.type === 'k' && p.side === opp(s.result.winner)) rot = ease(clamp01(s.overT / 0.6)) * Math.PI / 2;
+    if (rot) { drawSprite(p.type, p.side, x, y + 6, 4, 1, rot); continue; }
+    drawPieceAt(p, x, y, p.hp);
+  }
+  if (A) {
+    const pos = animAttacker(A), p = A.att;
+    let hp = p.hp;
+    if (A.duel && A.fired >= 2) hp = A.res.board[A.mv.from] ? A.res.board[A.mv.from].hp : 0;
+    if (A.duel && A.oc.kill && A.t >= A.total - 0.001) hp = A.res.board[A.mv.to].hp;
+    drawPieceAt(p, pos.x, pos.y, hp, pos.a);
+  }
+  // cursor
+  if (s.phase === 'input' || s.phase === 'ai') {
+    const x = BX + (s.cursor & 7) * S, y = BY + (s.cursor >> 3) * S;
+    ctx.strokeStyle = 'rgba(160,230,255,0.85)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x + 6, y + 6, S - 12, S - 12); ctx.setLineDash([]);
+  }
+  // hover tag over the target
+  const pv = previewFor(s.cursor);
+  if (pv && !pv.king) {
+    const [x, y] = sqCenter(pv.mv.to), str = `${pct(pv.pk)} elimina`;
+    ctx.font = `bold 15px ${FONT}`; const w = ctx.measureText(str).width + 16;
+    const ty = y - S / 2 - 16 < BY ? y + S / 2 + 14 : y - S / 2 - 14;
+    ctx.fillStyle = 'rgba(18,12,10,0.9)'; ctx.fillRect(x - w / 2, ty - 12, w, 24);
+    ctx.fillStyle = '#e2483c'; ctx.fillRect(x - w / 2, ty + 10, w, 2);
+    text(str, x, ty, 15, '#ffe0a0', 'center', 'bold');
+  }
+  // effects
+  for (const p of s.sparks) { ctx.globalAlpha = 1 - p.t / p.life; ctx.fillStyle = p.c; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); }
+  ctx.globalAlpha = 1;
+  for (const f of s.fx) { ctx.globalAlpha = 1 - clamp01((f.t - f.life * 0.6) / (f.life * 0.4)); const pop = 1 + 0.4 * Math.max(0, 1 - f.t * 8); textO(f.str, f.x, f.y, Math.round(f.size * pop), f.color); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+function panel(x, y, w, h, title) {
+  ctx.fillStyle = '#0a080d'; ctx.fillRect(x - 4, y - 4, w + 8, h + 8);
+  ctx.fillStyle = '#4a3b2c'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = '#1d1722'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#b8862e'; for (const [cx, cy] of [[x - 4, y - 4], [x + w - 4, y - 4], [x - 4, y + h - 4], [x + w - 4, y + h - 4]]) ctx.fillRect(cx, cy, 8, 8);
+  if (title) { text(title, x + 14, y + 18, 14, '#c9a35a', 'left', 'bold'); ctx.fillStyle = '#3a2f26'; ctx.fillRect(x + 12, y + 32, w - 24, 2); }
+}
+function drawLeft() {
+  const s = state, x = 16, w = 288;
+  panel(x, 40, w, 160);
+  text('DUELO DE PEÇAS', x + w / 2, 64, 22, '#e0b040', 'center', 'bold');
+  let turn = s.phase === 'over' ? s.gained : s.turn === 'w' ? 'Sua vez' : 'IA pensando' + '.'.repeat(1 + Math.floor(s.t * 3) % 3);
+  text(turn, x + w / 2, 100, 20, s.turn === 'w' ? '#fff3d6' : '#e07a86', 'center', 'bold');
+  if (s.check && s.phase !== 'over') text('XEQUE!', x + w / 2, 128, 18, '#ff6a5a', 'center', 'bold');
+  text(`Lance ${Math.floor(s.ply / 2) + 1}   ·   IA: ${LEVELS[s.level].name}`, x + w / 2, 156, 15, '#b8ab94');
+  text(`Duelos ${s.stats.duels}  ·  Críticos ${s.stats.crits}  ·  Falhas ${s.stats.fails}`, x + w / 2, 180, 13, '#8f846f');
+
+  panel(x, 216, w, 316, 'SEU DECK');
+  s.cards.w.forEach((id, i) => {
+    const c = CARD[id], y = 258 + i * 68;
+    ctx.fillStyle = '#2a2230'; ctx.fillRect(x + 10, y, w - 20, 60);
+    ctx.fillStyle = '#b8862e'; ctx.fillRect(x + 10, y, 3, 60);
+    ctx.fillStyle = '#14101a'; ctx.fillRect(x + 18, y + 6, 48, 48);
+    drawSprite(c.icon, 'w', x + 42, y + 30, 2.75);
+    text(c.name, x + 76, y + 15, 15, '#f2e6c8', 'left', 'bold');
+    wrap(c.text(), w - 96, 13).slice(0, 2).forEach((l, j) => text(l, x + 76, y + 34 + j * 16, 13, '#b8ab94', 'left'));
+  });
+
+  panel(x, 548, w, 132, 'PERDAS');
+  text('Suas:', x + 14, 600, 13, '#b8ab94', 'left');
+  s.lost.w.slice(0, 9).forEach((t, i) => drawSprite(t, 'w', x + 78 + i * 22, 598, 1.5));
+  text('IA:', x + 14, 644, 13, '#b8ab94', 'left');
+  s.lost.b.slice(0, 9).forEach((t, i) => drawSprite(t, 'b', x + 78 + i * 22, 642, 1.5));
+  text('T: ameaças   ·   M: som' + (muted ? ' (mudo)' : ''), x + w / 2, 670, 13, '#8f846f');
+}
+function statLine(x, y, label, val, color = '#f2e6c8') {
+  text(label, x, y, 15, '#b8ab94', 'left'); text(val, x + 256, y, 15, color, 'right', 'bold');
+}
+function drawRight() {
+  const s = state, x = 976, w = 288;
+  const pv = previewFor(s.cursor);
+  panel(x, 40, w, 330, pv ? 'PRÉVIA DO DUELO' : 'PEÇA');
+  if (pv && pv.king) {
+    drawSprite('k', 'w', x + w / 2, 140, 5);
+    wrap('O Rei captura sem duelo: a peça sai do tabuleiro na hora.', w - 40, 16).forEach((l, i) => text(l, x + w / 2, 220 + i * 22, 16, '#f2e6c8'));
+  } else if (pv) {
+    const a = s.board[pv.mv.from], d = s.board[pv.mv.capSq], P = pv.P;
+    drawSprite(a.type, 'w', x + 66, 104, 4); drawSprite(d.type, 'b', x + w - 66, 104, 4);
+    text('VS', x + w / 2, 104, 22, '#e0b040', 'center', 'bold');
+    text(NAMES[a.type], x + 66, 150, 14, '#f2e6c8'); text(NAMES[d.type], x + w - 66, 150, 14, '#e07a86');
+    hpBar(x + 30, 164, 72, a.hp, P.A.max); hpBar(x + w - 102, 164, 72, d.hp, P.D.max);
+    text(`${a.hp}/${P.A.max}`, x + 66, 186, 13, '#b8ab94'); text(`${d.hp}/${P.D.max}`, x + w - 66, 186, 13, '#b8ab94');
+    const lx = x + 16;
+    statLine(lx, 214, 'Seu golpe', `${P.hit} de dano`);
+    statLine(lx, 238, `Crítico (${pct(P.A.crit)})`, `${P.hitC} de dano`, '#ffcf3a');
+    statLine(lx, 262, P.canCounter ? 'Revide, se sobreviver' : 'Revide', P.canCounter ? `${P.ctr} (crít. ${P.ctrC})` : 'nenhum', '#ffb0a0');
+    statLine(lx, 296, 'Chance de eliminar', pct(pv.pk), pv.pk >= 0.99 ? '#5fd46a' : pv.pk > 0 ? '#ffcf3a' : '#e2483c');
+    statLine(lx, 320, 'Risco de perder sua peça', pct(pv.pd), pv.pd > 0 ? '#e2483c' : '#5fd46a');
+    text(pv.pk >= 0.99 ? 'Golpe certeiro.' : 'Se falhar, sua peça volta para casa.', x + w / 2, 350, 13, '#8f846f');
+  } else {
+    const p = s.board[s.cursor];
+    if (p) {
+      const st = statsAt(s.board, s.cursor, s.cards);
+      drawSprite(p.type, p.side, x + 70, 110, 5);
+      text(NAMES[p.type], x + 140, 92, 22, p.side === 'w' ? '#f2e6c8' : '#e07a86', 'left', 'bold');
+      text(p.side === 'w' ? 'Sua peça' : 'Peça da IA', x + 140, 120, 15, '#b8ab94', 'left');
+      hpBar(x + 140, 140, 120, p.hp, st.max);
+      const lx = x + 16;
+      statLine(lx, 196, 'HP', `${p.hp} / ${st.max}`);
+      statLine(lx, 222, 'Ataque', String(st.atk));
+      statLine(lx, 248, 'Defesa', String(st.def));
+      statLine(lx, 274, 'Crítico', pct(st.crit));
+      if (p.type === 'k') text('O Rei não duela: cai só por xeque-mate.', x + w / 2, 316, 13, '#c9a35a');
+      else if (p.bonus) text(`Sede de Glória: +${p.bonus} de ataque`, x + w / 2, 316, 13, '#ffcf3a');
+    } else {
+      const lines = s.phase === 'over' ? ['Fim de partida.'] : [
+        'Clique numa peça sua para ver as casas.',
+        'Alvos com cantos vermelhos são capturas: passe o mouse por cima para ver o duelo.',
+        'Se o golpe não matar, o defensor revida e sua peça volta para casa, ferida.',
+      ];
+      let yy = 90;
+      for (const l of lines) for (const ln of wrap(l, w - 36, 15)) { text(ln, x + 18, yy, 15, '#cbbfa6', 'left'); yy += 22; yy += 0; }
+    }
+  }
+  panel(x, 386, w, 294, 'REGISTRO');
+  const colors = { w: '#f2e6c8', b: '#e07a86', sys: '#9fb7c9', warn: '#ffb347', duel: '#ffd27a' };
+  const lines = [];
+  for (const e of s.log) for (const l of wrap(e.t, w - 28, 13)) lines.push([l, colors[e.kind] || '#ccc']);
+  lines.slice(-14).forEach(([l, c], i) => text(l, x + 14, 432 + i * 17.5, 13, c, 'left'));
+}
+function drawBackdrop(t) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#1a1520'); g.addColorStop(1, '#0c0a10');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,0.025)';
+  for (let y = 0; y < H; y += 32) for (let x = (y / 32) % 2 ? 0 : 32; x < W; x += 64) ctx.fillRect(x, y, 30, 30);
+}
+function drawPlay() {
+  const t = state.t;
+  drawBackdrop(t);
+  drawBoard();
+  torchLight(BX - 4, BY + 120, 420, t); torchLight(BX + 8 * S + 4, BY + 120, 420, t);
+  drawTorch(BX - 4, BY + 110, t); drawTorch(BX + 8 * S + 4, BY + 110, t);
+  drawLeft(); drawRight();
+}
+
+// ---- Deck screen --------------------------------------------------------------------------
+const CW = 196, CH = 214, CG = 18, CX0 = (W - (5 * CW + 4 * CG)) / 2, CY0 = 112;
+const cardRect = i => ({ x: CX0 + (i % 5) * (CW + CG), y: CY0 + Math.floor(i / 5) * (CH + 18), w: CW, h: CH });
+const BTN = {
+  lv0: { x: CX0, y: 600, w: 120, h: 46 }, lv1: { x: CX0 + 132, y: 600, w: 120, h: 46 }, lv2: { x: CX0 + 264, y: 600, w: 120, h: 46 },
+  ready: { x: CX0 + 470, y: 600, w: 190, h: 46 }, play: { x: CX0 + 5 * CW + 4 * CG - 230, y: 600, w: 230, h: 46 },
+};
+const inR = (p, r) => p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+function toggleCard(i) {
+  const id = CARDS[i].id, k = deckUI.sel.indexOf(id);
+  if (k >= 0) deckUI.sel.splice(k, 1); else if (deckUI.sel.length < tune.deck_size) deckUI.sel.push(id);
+  snd.card();
+}
+function startMatch() {
+  const deck = deckUI.sel.slice(0, tune.deck_size);
+  for (const id of READY_DECK.concat(CARDS.map(c => c.id))) if (deck.length < tune.deck_size && !deck.includes(id)) deck.push(id);
+  settings.deck = deck; deckUI.sel = deck.slice();
+  reset(); scene = 'play';
+}
+function updateDeck() {
+  const c = deckUI.cur;
+  if (pressed('ArrowRight')) deckUI.cur = Math.min(9, c + 1);
+  if (pressed('ArrowLeft')) deckUI.cur = Math.max(0, c - 1);
+  if (pressed('ArrowDown')) deckUI.cur = Math.min(9, c + 5);
+  if (pressed('ArrowUp')) deckUI.cur = Math.max(0, c - 5);
+  if (pressed('Space')) toggleCard(deckUI.cur);
+  if (pressed('Digit1')) settings.level = 0;
+  if (pressed('Digit2')) settings.level = 1;
+  if (pressed('Digit3')) settings.level = 2;
+  if (pressed('KeyR')) { deckUI.sel = READY_DECK.slice(); snd.card(); }
+  if (mouse.moved) { for (let i = 0; i < 10; i++) if (inR(mouse, cardRect(i))) deckUI.cur = i; mouse.moved = false; }
+  for (const cl of mouse.clicks) {
+    if (cl.up) continue;
+    for (let i = 0; i < 10; i++) if (inR(cl, cardRect(i))) toggleCard(i);
+    for (let l = 0; l < 3; l++) if (inR(cl, BTN['lv' + l])) settings.level = l;
+    if (inR(cl, BTN.ready)) { deckUI.sel = READY_DECK.slice(); snd.card(); }
+    if (inR(cl, BTN.play)) { startMatch(); return; }
+  }
+  if (pressed('Enter')) startMatch();
+}
+function button(r, label, on, accent = '#b8862e') {
+  ctx.fillStyle = '#0a080d'; ctx.fillRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
+  ctx.fillStyle = on ? accent : '#3a2f26'; ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.fillStyle = on ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.06)'; ctx.fillRect(r.x, r.y, r.w, 4);
+  text(label, r.x + r.w / 2, r.y + r.h / 2 + 1, 17, on ? '#1a1208' : '#e6d8bc', 'center', 'bold');
+}
+function drawCard(r, c, sel, cur, t) {
+  ctx.fillStyle = '#0a080d'; ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8);
+  ctx.fillStyle = sel ? '#e0b040' : '#5a4636'; ctx.fillRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
+  ctx.fillStyle = '#241c2a'; ctx.fillRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+  const ax = r.x + 12, ay = r.y + 12, aw = r.w - 24, ah = 92;
+  const g = ctx.createRadialGradient(ax + aw / 2, ay + ah / 2, 4, ax + aw / 2, ay + ah / 2, aw / 1.4);
+  g.addColorStop(0, sel ? '#6a4e2a' : '#3a3240'); g.addColorStop(1, '#141018');
+  ctx.fillStyle = g; ctx.fillRect(ax, ay, aw, ah);
+  ctx.fillStyle = 'rgba(255,255,255,0.05)'; for (let i = 0; i < aw; i += 8) ctx.fillRect(ax + i, ay + ah - 10, 4, 4);
+  drawSprite(c.icon, 'w', ax + aw / 2, ay + ah / 2 - 2 + (cur ? Math.sin(t * 5) * 2 : 0), 4);
+  text(c.name, r.x + r.w / 2, r.y + 122, 16, '#f2e6c8', 'center', 'bold');
+  wrap(c.text(), r.w - 24, 14).slice(0, 4).forEach((l, j) => text(l, r.x + r.w / 2, r.y + 148 + j * 18, 14, '#cbbfa6'));
+  if (sel) {
+    const n = deckUI.sel.indexOf(c.id) + 1, bx = r.x + r.w - 18, by = r.y + 18;
+    ctx.fillStyle = '#0a080d'; ctx.beginPath(); ctx.moveTo(bx, by - 15); ctx.lineTo(bx + 15, by); ctx.lineTo(bx, by + 15); ctx.lineTo(bx - 15, by); ctx.fill();
+    ctx.fillStyle = '#e0b040'; ctx.beginPath(); ctx.moveTo(bx, by - 12); ctx.lineTo(bx + 12, by); ctx.lineTo(bx, by + 12); ctx.lineTo(bx - 12, by); ctx.fill();
+    text(String(n), bx, by + 1, 15, '#1a1208', 'center', 'bold');
+  }
+  if (cur) { ctx.strokeStyle = 'rgba(160,230,255,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(r.x - 9, r.y - 9, r.w + 18, r.h + 18); ctx.setLineDash([]); }
+}
+let deckT = 0;
+function drawDeck() {
+  deckT += 1 / 60;
+  drawBackdrop(deckT);
+  text('Monte seu deck', W / 2, 44, 34, '#e0b040', 'center', 'bold');
+  text(`Escolha ${tune.deck_size} cartas de habilidade (${deckUI.sel.length}/${tune.deck_size}). Elas valem a partida inteira.`, W / 2, 82, 17, '#cbbfa6');
+  CARDS.forEach((c, i) => drawCard(cardRect(i), c, deckUI.sel.includes(c.id), deckUI.cur === i, deckT));
+  text('Nível da IA', BTN.lv0.x, 584, 14, '#b8ab94', 'left', 'bold');
+  for (let l = 0; l < 3; l++) button(BTN['lv' + l], `${l + 1}  ${LEVELS[l].name}`, settings.level === l);
+  button(BTN.ready, 'R  Deck pronto', false);
+  button(BTN.play, 'Enter  Jogar', true, '#d9a531');
+  text('Setas e Espaço escolhem cartas · vagas vazias são completadas com o deck pronto', W / 2, 676, 14, '#8f846f');
+}
+
+// ---- Scenes -------------------------------------------------------------------------------
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      drawBackdrop(0);
+      text('Peças', W / 2, 50, 28, '#e0b040', 'center', 'bold');
+      ['p', 'n', 'b', 'r', 'q', 'k'].forEach((t, i) => {
+        const x = 190 + i * 180;
+        for (const [side, y] of [['w', 200], ['b', 440]]) {
+          ctx.fillStyle = side === 'w' ? '#706559' : '#c9bfa8'; ctx.fillRect(x - 60, y - 70, 120, 120);
+          drawSprite(t, side, x, y - 10, 6);
+          text(`${NAMES[t]} (${side === 'w' ? 'você' : 'IA'})`, x, y + 80, 16, '#f2e6c8');
+        }
+      });
+    },
+  },
+  title: {
+    update() {
+      for (const cl of mouse.clicks) if (!cl.up) { scene = 'deck'; return; }
+      if (pressed('Enter') || pressed('Space')) scene = 'deck';
+    },
+    draw() {
+      const t = clock.now();
+      drawBackdrop(t);
+      if (!boardTex) boardTex = makeBoardTex();
+      ctx.save(); ctx.globalAlpha = 0.18; ctx.imageSmoothingEnabled = false; ctx.drawImage(boardTex, W / 2 - 320, 40); ctx.restore();
+      torchLight(150, 200, 380, t); torchLight(W - 150, 200, 380, t);
+      drawTorch(150, 210, t); drawTorch(W - 150, 210, t);
+      drawSprite('k', 'w', 290, 190, 8); drawSprite('n', 'b', W - 290, 190, 8, 1);
+      textO('DUELO DE PEÇAS', W / 2, 190, 64, '#e0b040');
+      text('Xadrez onde toda captura é uma luta.', W / 2, 270, 22, '#f2e6c8');
+      CONTROLS.forEach((c, i) => text(c, W / 2, 360 + i * 36, 19, '#cbbfa6'));
+      const blink = Math.floor(t * 2) % 2 === 0;
+      text('Enter para começar', W / 2, 600, 26, blink ? '#ffe7a8' : '#c9a35a', 'center', 'bold');
+    },
+  },
+  deck: { update: updateDeck, draw: drawDeck },
+  play: { update: updatePlay, draw: drawPlay },
+  results: {
+    update(dt) {
+      state.t += dt;
+      for (const f of state.fx) f.t += dt;
+      if (pressed('Enter') || pressed('KeyR')) { reset(); scene = 'play'; return; }
+      if (pressed('KeyD')) { scene = 'deck'; return; }
+      for (const cl of mouse.clicks) if (!cl.up) { if (inR(cl, RES_BTN.again)) { reset(); scene = 'play'; return; } if (inR(cl, RES_BTN.deck)) { scene = 'deck'; return; } }
+    },
+    draw() {
+      drawPlay();
+      const s = state, r = s.result || { winner: null, reason: '' };
+      ctx.fillStyle = 'rgba(8,6,10,0.55)'; ctx.fillRect(BX, BY, 8 * S, 8 * S);
+      panel(BX + 90, BY + 170, 8 * S - 180, 300);
+      const col = r.winner === 'w' ? '#ffd34a' : r.winner === 'b' ? '#e2483c' : '#9fb7c9';
+      textO(s.gained.toUpperCase(), W / 2, BY + 230, 52, col);
+      text(r.reason, W / 2, BY + 282, 20, '#f2e6c8');
+      text(`Duelos ${s.stats.duels}   ·   Críticos ${s.stats.crits}   ·   Capturas que falharam ${s.stats.fails}`, W / 2, BY + 318, 14, '#b8ab94');
+      text(`Peças da IA eliminadas: ${s.lost.b.length}   ·   Suas perdidas: ${s.lost.w.length}`, W / 2, BY + 342, 14, '#b8ab94');
+      button(RES_BTN.again, 'Enter  Revanche', true, '#d9a531');
+      button(RES_BTN.deck, 'D  Trocar deck', false);
+    },
+  },
+};
+const RES_BTN = { again: { x: BX + 120, y: BY + 380, w: 190, h: 46 }, deck: { x: BX + 8 * S - 310, y: BY + 380, w: 190, h: 46 } };
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); mouse.clicks.length = 0;
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>

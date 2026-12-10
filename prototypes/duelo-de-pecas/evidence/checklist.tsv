@@ -1,0 +1,26 @@
+L1	pass	evidence/play.png	lit stone board with torch light, pixel-art pieces ivory/gold vs obsidian/crimson, HP bars under each piece; cyan move marks index.html:753, red capture brackets index.html:749, duel lunge index.html:577 and crit sparks index.html:533
+L2	pass	index.html:854	duel forecast both ways before attacking (right panel), T lights threatened pieces, lit pixel art in play.png
+L3	pass	evidence/play.png	2D top-down static board filling the middle of the window
+F1	pass	index.html:317	full move generation incl. castling index.html:347, en passant, promotion index.html:399, check, mate and stalemate index.html:491
+F2	pass	evidence/play.png	HP/ATK/DEF/CRIT per piece index.html:241, HP bars index.html:680; damage stays on the piece (board state carries hp)
+F3	pass	index.html:390	attacker strikes first; on survival the defender counters once and the attacker stays on its square (moved=false)
+F4	pass	index.html:870	hover preview shows strike, crit damage and real crit chance, counter, kill and loss odds from the same outcome table the roll uses
+F5	pass	evidence/deck.png	10 passive cards, pick 4, R or button for the ready deck
+F6	pass	index.html:216	3 levels; expected value over duel outcomes index.html:460; noise and blunders index.html:468
+F7	pass	index.html:783	loser king tips over, fanfare index.html:503, results with Enter rematch index.html:1045
+S1	pass	index.html:317	chess movement as in F1
+S2	pass	index.html:241	attributes as in F2
+S3	pass	index.html:390	duel on capture as in F3
+S4	pass	index.html:241	cards change attributes (statsAt) and behaviour (no counter, heal, glory, regen) in makeMove index.html:379
+M1	pass	evidence/deck.png	deck screen of 10 cards, choose 4 or ready deck
+M2	pass	evidence/play.png	standard starting position
+M3	pass	evidence/play.png	AI replied a7-a5 after ai_delay index.html:495; its move stays tinted index.html:573
+M4	pass	index.html:854	hovering a red-bracketed target shows the duel forecast and a kill-odds tag over the square
+M5	pass	index.html:577	pieces lunge and clash; on survival the counter plays and the attacker slides home wounded
+M6	not_assessed	-	whether the moment lands is a feel; the play covers it
+M7	not_assessed	-	a mark, not a sentence
+C1	pass	index.html:451	noise and blunders are higher before ai_ramp_ply
+C2	pass	index.html:429	eval weights wounded pieces lower and noise drops after the ramp, so it targets wounded pieces
+C3	pass	index.html:1045	mate ends the match; Enter rematches
+C4	pass	evidence/deck.png	AI level is selectable; cards for the AI are later (not built)
+C5	not_assessed	-	a mark, not a sentence

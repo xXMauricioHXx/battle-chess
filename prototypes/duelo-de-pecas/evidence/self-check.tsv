@@ -1,0 +1,92 @@
+time	2026-12-10 18:49:40
+keep	lines	0	pinned	0
+checklist	L1	unlisted	-	Look: pedra iluminada com peças em pixel art detalhado, estilo jogos de tática. Tabuleiro de pedra clara e escura sob luz quente de tochas, sombras frias. Lado do jogador marfim e dourado, IA obsidiana e carmesim; azul-ciano para casas de movimento, vermelho para ameaças. Cada tipo de peça tem silhueta própria, com barra de HP embaixo. Assinatura: no duelo as peças avançam uma contra a outra, e o crítico solta faíscas com o número saltando. Todas as figuras desenhadas, sem emoji e sem círculos simples. *(provisional)*	
+checklist	L2	unlisted	-	References: Into the Breach (ameaça legível no grid), Triangle Strategy (pixel art iluminado), Fire Emblem (prévia de dano dos dois lados antes do ataque). *(guessed)*	
+checklist	L3	unlisted	-	View: 2D · Camera: estática, vista de cima, tabuleiro ocupando a janela. *(provisional)*	
+checklist	F1	unlisted	-	Xadrez completo: movimentos legais, xeque, mate, roque, promoção, afogamento.	
+checklist	F2	unlisted	-	Atributos por peça (HP, ataque, defesa, crítico) com barra de HP; o dano persiste na partida.	
+checklist	F3	unlisted	-	Duelo de captura: o atacante bate primeiro; se o defensor sobrevive, revida uma vez e o atacante volta para sua casa.	
+checklist	F4	unlisted	-	Prévia do duelo ao passar o mouse, com dano dos dois lados e a chance real de crítico.	
+checklist	F5	unlisted	-	Tela de deck: escolher 4 de umas 10 cartas passivas por tipo de peça, com deck pronto a uma tecla.	
+checklist	F6	unlisted	-	IA com nível escolhível, que comete pequenos erros e considera o resultado dos duelos.	
+checklist	F7	unlisted	-	Fim de partida no tabuleiro (rei tombado, fanfarra) e revanche com uma tecla.	
+checklist	S1	unlisted	-	movimentos do xadrez comum · in the slice	
+checklist	S2	unlisted	-	atributos das peças (ataque, defesa, crítico, HP) · in the slice	
+checklist	S3	unlisted	-	duelo ao capturar · in the slice	
+checklist	S4	unlisted	-	cartas de habilidade que mudam atributos e comportamento · in the slice	
+checklist	M1	unlisted	-	Uma tela de deck mostra umas 10 cartas; você escolhe 4 (ou usa o deck pronto com uma tecla).	
+checklist	M2	unlisted	-	A partida começa na posição inicial do xadrez.	
+checklist	M3	unlisted	-	Você move um peão e a IA responde após uma pausa curta, deixando o lance dela marcado.	
+checklist	M4	unlisted	-	Por volta do lance 3-4 aparece a primeira captura possível: ao passar o mouse sobre o alvo, a prévia mostra "você causa 6, ele revida 3, crítico 15%".	
+checklist	M5	unlisted	-	Você captura e as duas peças se chocam; se o defensor sobrevive, ele revida e seu atacante volta para casa, ferido.	
+checklist	M6	unlisted	-	É o gancho: no xadrez aquilo seria uma troca garantida, aqui não é, e a carta do seu deck foi o que fez o cavalo matar de um golpe.	
+checklist	M7	unlisted	-	*(guessed)*	
+checklist	C1	unlisted	-	Nos primeiros lances a IA joga solto.	
+checklist	C2	unlisted	-	Do meio da partida em diante ela captura peças feridas e protege as suas.	
+checklist	C3	unlisted	-	A derrota (xeque-mate) só reinicia a partida, com revanche a uma tecla.	
+checklist	C4	unlisted	-	Mais tarde, subir o nível da IA ou dar cartas a ela endurece o jogo.	
+checklist	C5	unlisted	-	*(provisional)*	
+browser	HeadlessChrome/158.0.0.0
+scene	play	0	title
+scene	play	1	deck
+scene	play	35	play
+digits	log	bold 13px "Trebuchet MS", "Segoe UI", sans-serif	tabular	0
+digits	log	15px "Trebuchet MS", "Segoe UI", sans-serif	tabular	0
+digits	log	13px "Trebuchet MS", "Segoe UI", sans-serif	tabular	0
+digits	log	bold 15px "Trebuchet MS", "Segoe UI", sans-serif	tabular	0
+measure	step-time	play	0.047	9.500	264
+lane	play	stop	4.4	195
+uncaught	play	0
+text	play	canvas	387,609,394,616	19.5	3.85	inside	a
+text	play	canvas	325,45,333,55	19.5	3.23	inside	8
+text	play	canvas	466,606,474,616	19.5	3.38	inside	b
+text	play	canvas	325,125,333,135	19.5	2.38	inside	7
+text	play	canvas	547,609,554,616	19.5	3.68	inside	c
+text	play	canvas	325,205,333,215	19.5	3.27	inside	6
+text	play	canvas	626,606,634,616	19.5	3.38	inside	d
+text	play	canvas	325,285,333,295	19.5	2.51	inside	5
+text	play	canvas	706,609,714,616	19.5	3.52	inside	e
+text	play	canvas	325,365,333,375	19.5	3.27	inside	4
+text	play	canvas	787,606,794,616	19.5	3.52	inside	f
+text	play	canvas	325,445,332,455	19.5	3.63	inside	3
+text	play	canvas	867,609,874,619	19.5	3.47	inside	g
+text	play	canvas	325,525,333,535	19.5	3.45	inside	2
+text	play	canvas	946,606,954,616	19.5	3.52	inside	h
+text	play	canvas	326,605,331,615	19.5	3.68	inside	1
+text	play	canvas	74,54,246,75	31.5	8.73	inside	DUELO DE PEÇAS
+text	play	canvas	124,92,196,106	27.0	15.90	inside	Sua vez
+text	play	canvas	87,149,233,160	21.0	7.76	inside	Lance 2   ·   IA: Médio
+text	play	canvas	64,174,256,184	18.0	4.76	inside	Duelos 0  ·  Críticos 0  ·  Falhas 0
+text	play	canvas	30,228,94,238	19.5	7.40	inside	SEU DECK
+text	play	canvas	92,266,224,277	21.0	12.36	inside	Cavaleiros Ferozes
+text	play	canvas	92,286,220,299	18.0	6.78	inside	Cavalos +3 de ataque.
+text	play	canvas	91,334,198,345	21.0	12.36	inside	Milícia Teimosa
+text	play	canvas	92,354,182,364	18.0	6.78	inside	Peões +4 de HP.
+text	play	canvas	91,402,195,413	21.0	12.36	inside	Muralhas Vivas
+text	play	canvas	91,422,209,432	18.0	6.78	inside	Torres +3 de defesa.
+text	play	canvas	92,470,194,481	21.0	12.36	inside	Sede de Glória
+text	play	canvas	91,490,278,503	18.0	6.78	inside	Ao eliminar, a peça ganha +2 de
+text	play	canvas	92,507,213,519	18.0	6.78	inside	ataque para sempre.
+text	play	canvas	30,560,80,570	19.5	7.40	inside	PERDAS
+text	play	canvas	30,595,59,604	18.0	7.76	inside	Suas:
+text	play	canvas	30,639,45,648	18.0	7.76	inside	IA:
+text	play	canvas	92,665,227,677	18.0	4.76	inside	T: ameaças   ·   M: som
+text	play	canvas	990,52,1025,65	19.5	7.40	inside	PEÇA
+text	play	canvas	1117,82,1165,98	31.5	14.13	inside	Peão
+text	play	canvas	1116,113,1176,127	21.0	7.76	inside	Sua peça
+text	play	canvas	992,189,1011,200	21.0	7.76	inside	HP
+text	play	canvas	1199,189,1248,200	21.0	14.13	inside	10 / 10
+text	play	canvas	991,215,1040,229	21.0	7.76	inside	Ataque
+text	play	canvas	1239,215,1248,226	21.0	14.13	inside	5
+text	play	canvas	992,241,1037,252	21.0	7.76	inside	Defesa
+text	play	canvas	1240,241,1246,252	21.0	14.13	inside	1
+text	play	canvas	992,267,1037,278	21.0	7.76	inside	Crítico
+text	play	canvas	1221,267,1249,278	21.0	14.13	inside	10%
+text	play	canvas	990,398,1054,408	19.5	7.40	inside	REGISTRO
+text	play	canvas	989,426,1202,439	18.0	8.42	inside	A partida começa. Você joga com as
+text	play	canvas	990,443,1039,453	18.0	8.42	inside	brancas.
+text	play	canvas	989,461,1090,471	18.0	14.13	inside	Você: Peão e2-e4
+text	play	canvas	990,478,1074,488	18.0	6.09	inside	IA: Peão a7-a5
+screen	play	drawn
+shot	play	prototypes/duelo-de-pecas/evidence/play.png
+responds	changed	68

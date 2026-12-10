@@ -1,0 +1,146 @@
+# The one-shot's small check (check-run/1).
+# Written by one-shot-check.sh --record: the results are /prototype's reading of
+# evidence/self-check.tsv; never edited by hand.
+kind: check-run/1
+engine: web
+browser: "HeadlessChrome/158.0.0.0"
+time: "2026-12-10 18:49:40"
+checks:
+  - id: boots
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: shot
+    result: pass
+    evidence:
+      - "evidence/play.png"
+  - id: outlines
+    result: pass
+    evidence:
+      - "evidence/figures.png"
+  - id: brief-words
+    result: pass
+    evidence:
+      - "evidence/brief-words.tsv"
+  - id: emoji
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: nearest-game
+    result: pass
+    evidence:
+      - "evidence/nearest-game.txt"
+brief_checklist:
+  - id: L1
+    result: pass
+    evidence: "evidence/play.png"
+    item: "Look: pedra iluminada com peças em pixel art detalhado, estilo jogos de tática. Tabuleiro de pedra clara e escura sob luz quente de tochas, sombras frias. Lado do jogador marfim e dourado, IA obsidiana e carmesim; azul-ciano para casas de movimento, vermelho para ameaças. Cada tipo de peça tem silhueta própria, com barra de HP embaixo. Assinatura: no duelo as peças avançam uma contra a outra, e o crítico solta faíscas com o número saltando. Todas as figuras desenhadas, sem emoji e sem círculos simples. *(provisional)*"
+  - id: L2
+    result: pass
+    evidence: "index.html:854"
+    item: "References: Into the Breach (ameaça legível no grid), Triangle Strategy (pixel art iluminado), Fire Emblem (prévia de dano dos dois lados antes do ataque). *(guessed)*"
+  - id: L3
+    result: pass
+    evidence: "evidence/play.png"
+    item: "View: 2D · Camera: estática, vista de cima, tabuleiro ocupando a janela. *(provisional)*"
+  - id: F1
+    result: pass
+    evidence: "index.html:317"
+    item: "Xadrez completo: movimentos legais, xeque, mate, roque, promoção, afogamento."
+  - id: F2
+    result: pass
+    evidence: "evidence/play.png"
+    item: "Atributos por peça (HP, ataque, defesa, crítico) com barra de HP; o dano persiste na partida."
+  - id: F3
+    result: pass
+    evidence: "index.html:390"
+    item: "Duelo de captura: o atacante bate primeiro; se o defensor sobrevive, revida uma vez e o atacante volta para sua casa."
+  - id: F4
+    result: pass
+    evidence: "index.html:870"
+    item: "Prévia do duelo ao passar o mouse, com dano dos dois lados e a chance real de crítico."
+  - id: F5
+    result: pass
+    evidence: "evidence/deck.png"
+    item: "Tela de deck: escolher 4 de umas 10 cartas passivas por tipo de peça, com deck pronto a uma tecla."
+  - id: F6
+    result: pass
+    evidence: "index.html:216"
+    item: "IA com nível escolhível, que comete pequenos erros e considera o resultado dos duelos."
+  - id: F7
+    result: pass
+    evidence: "index.html:783"
+    item: "Fim de partida no tabuleiro (rei tombado, fanfarra) e revanche com uma tecla."
+  - id: S1
+    result: pass
+    evidence: "index.html:317"
+    item: "movimentos do xadrez comum · in the slice"
+  - id: S2
+    result: pass
+    evidence: "index.html:241"
+    item: "atributos das peças (ataque, defesa, crítico, HP) · in the slice"
+  - id: S3
+    result: pass
+    evidence: "index.html:390"
+    item: "duelo ao capturar · in the slice"
+  - id: S4
+    result: pass
+    evidence: "index.html:241"
+    item: "cartas de habilidade que mudam atributos e comportamento · in the slice"
+  - id: M1
+    result: pass
+    evidence: "evidence/deck.png"
+    item: "Uma tela de deck mostra umas 10 cartas; você escolhe 4 (ou usa o deck pronto com uma tecla)."
+  - id: M2
+    result: pass
+    evidence: "evidence/play.png"
+    item: "A partida começa na posição inicial do xadrez."
+  - id: M3
+    result: pass
+    evidence: "evidence/play.png"
+    item: "Você move um peão e a IA responde após uma pausa curta, deixando o lance dela marcado."
+  - id: M4
+    result: pass
+    evidence: "index.html:854"
+    item: "Por volta do lance 3-4 aparece a primeira captura possível: ao passar o mouse sobre o alvo, a prévia mostra \"você causa 6, ele revida 3, crítico 15%\"."
+  - id: M5
+    result: pass
+    evidence: "index.html:577"
+    item: "Você captura e as duas peças se chocam; se o defensor sobrevive, ele revida e seu atacante volta para casa, ferido."
+  - id: M6
+    result: not_run
+    mark: not assessed
+    why: "whether the moment lands is a feel; the play covers it"
+    item: "É o gancho: no xadrez aquilo seria uma troca garantida, aqui não é, e a carta do seu deck foi o que fez o cavalo matar de um golpe."
+  - id: M7
+    result: not_run
+    mark: not assessed
+    why: "a mark, not a sentence"
+    item: "*(guessed)*"
+  - id: C1
+    result: pass
+    evidence: "index.html:451"
+    item: "Nos primeiros lances a IA joga solto."
+  - id: C2
+    result: pass
+    evidence: "index.html:429"
+    item: "Do meio da partida em diante ela captura peças feridas e protege as suas."
+  - id: C3
+    result: pass
+    evidence: "index.html:1045"
+    item: "A derrota (xeque-mate) só reinicia a partida, com revanche a uma tecla."
+  - id: C4
+    result: pass
+    evidence: "evidence/deck.png"
+    item: "Mais tarde, subir o nível da IA ou dar cartas a ela endurece o jogo."
+  - id: C5
+    result: not_run
+    mark: not assessed
+    why: "a mark, not a sentence"
+    item: "*(provisional)*"
+measures:
+  - id: step-time
+    value: 9.500
+    unit: ms
+    by: browser
+    detail: "mean 0.047 ms, slowest 9.500 ms, 264 steps"
