@@ -7,53 +7,63 @@ Pedido original: "Quero criar um jogo de xadrez misturado com rpg, a ideia é qu
 
 1-8. Respostas: "Siga com o usual"
 
-**Pitch:** Xadrez em que toda captura é uma luta: o cavalo pode quebrar a torre ou ricochetear nela, e o seu deck de cartas decide quem vence. *(guessed)*
+After play: "Quero mudar a questão de "cartas" ao inves de cartas o jogador escolhera 1 entre 3 efeitos que podem ir de aumentar o dano, aumentar defesa, causar envenenamento nas peças, etc e ao capturar uma peça ele tem direito a escolher mais 1 entre 3 e no final da partida se ele vencer ele ganhará uma quantia em moedas e aparecerá mais 3 efeitos, como se fosse um slay the spire so que de xadrez, a ia(oponente) pode também ter passivas, sendo que a cada 3 oponentes o terceiro tera uma passiva ou varias melhorias para bater de frente com o jogador, parecido com o balatro. A ideia é ir subindo e adquirindo mais passivas, quando o jogador morre ele pode usar as moedas que ganhou para comprar melhorias que gerais. Pensei em as 3 cartas aparecerem no inicio e ao capturar peças. As cartas poderiam seguir uma logica, fazendo o usuário criar builds como: Builds de veneno, Builds de dano, builds de reviver, Builds de defesa, Builds de causar dano a si proprio e com isso ganhar algo. Além disso quero que o jogo seja um isometrico 3d, assim podendo ter skins para as peças"
 
-**Genre:** xadrez + RPG tático, com deck montado antes da partida (board-and-abstract + tactical-rpg + card-battler)
+**Pitch:** Xadrez em que toda captura é uma luta: o cavalo pode quebrar a torre ou ricochetear nela, e os efeitos que você coleta subindo de andar decidem quem vence.
 
-**Controls:** mouse: clique (ou arraste) numa peça, depois numa casa iluminada; passar o mouse sobre um alvo mostra a prévia do duelo. *(guessed)*
+**Genre:** roguelike de xadrez + RPG tático: jornada de oponentes, escolha de 1 entre 3 efeitos, chefes a cada 3 lutas, loja permanente (board-and-abstract + tactical-rpg + roguelike deckbuilder)
+
+**Controls:** mouse: clique (ou arraste) numa peça, depois numa casa iluminada; passar o mouse sobre um alvo mostra a prévia do duelo. 1 2 3 ou clique escolhem um efeito, R rerola. Q / E giram a câmera, T mostra ameaças, M liga e desliga o som.
 
 **Question:** Transformar captura em duelo com HP deixa o xadrez mais interessante, ou só mais aleatório? *(guessed)*
 
-**Hooks:** uma captura pode falhar (o atacante bate, o defensor sobrevive e revida, e o atacante volta para sua casa); o HP perdido continua nas peças pela partida; as cartas mudam quem ganha cada troca. *(guessed)*
+**Hooks:** uma captura pode falhar (o atacante bate, o defensor sobrevive e revida, e o atacante volta para sua casa); o HP perdido continua nas peças pela partida; os efeitos se somam em builds (veneno, dano, defesa, reviver, sangue) que mudam quem ganha cada troca; cada eliminação dá uma nova escolha.
 
 **Intent:**
 
 ## Look and references
-- Look: pedra iluminada com peças em pixel art detalhado, estilo jogos de tática. Tabuleiro de pedra clara e escura sob luz quente de tochas, sombras frias. Lado do jogador marfim e dourado, IA obsidiana e carmesim; azul-ciano para casas de movimento, vermelho para ameaças. Cada tipo de peça tem silhueta própria, com barra de HP embaixo. Assinatura: no duelo as peças avançam uma contra a outra, e o crítico solta faíscas com o número saltando. Todas as figuras desenhadas, sem emoji e sem círculos simples. *(provisional)*
-- References: Into the Breach (ameaça legível no grid), Triangle Strategy (pixel art iluminado), Fire Emblem (prévia de dano dos dois lados antes do ataque). *(guessed)*
-- View: 2D · Camera: estática, vista de cima, tabuleiro ocupando a janela. *(provisional)*
+- Look: 3D isométrico (three.js, câmera ortográfica a 35°, gira de 90 em 90° com Q/E). Tabuleiro de pedra clara e escura com moldura dourada, tochas com luz quente, sombras. Peças torneadas em 3D com silhueta própria por tipo; lado do jogador em skins (Marfim Real, Cristal Glacial, Bronze Antigo, Jade Imperial, Osso e Sombra), inimigo em obsidiana e carmesim, chefe com brilho vermelho. Ciano para casas de movimento, vermelho para capturas. HUD 2D por cima: barras de HP só em peças feridas, envenenadas ou sob o cursor; números e faíscas saltam no duelo. Cada build tem um emblema desenhado: espada (dano), frasco (veneno), escudo (defesa), ankh (reviver), gota (sangue).
+- References: Into the Breach (ameaça legível no grid), Fire Emblem (prévia de dano dos dois lados), Slay the Spire (escolha 1 de 3 e subida), Balatro (chefe a cada 3 lutas com regras próprias). *(you said: Slay the Spire, Balatro)*
+- View: 3D isométrico · Camera: ortográfica, vista isométrica, gira em passos de 90°.
 
 ## First minute
-Uma tela de deck mostra umas 10 cartas; você escolhe 4 (ou usa o deck pronto com uma tecla). A partida começa na posição inicial do xadrez. Você move um peão e a IA responde após uma pausa curta, deixando o lance dela marcado. Por volta do lance 3-4 aparece a primeira captura possível: ao passar o mouse sobre o alvo, a prévia mostra "você causa 6, ele revida 3, crítico 15%". Você captura e as duas peças se chocam; se o defensor sobrevive, ele revida e seu atacante volta para casa, ferido. É o gancho: no xadrez aquilo seria uma troca garantida, aqui não é, e a carta do seu deck foi o que fez o cavalo matar de um golpe. *(guessed)*
+Título, depois o acampamento (moedas, melhorias permanentes, skins). Nova jornada: o primeiro oponente aparece (andar 1, luta 1 de 3) e você escolhe 1 de 3 efeitos. Você abre o jogo; por volta do lance 3-4 aparece a primeira captura, com a prévia do duelo. Ao eliminar uma peça, a partida para e vêm mais 3 efeitos, puxados para a build que você já começou. Vencendo, ganha moedas e mais uma escolha, e sobe para o próximo oponente.
 
 ## Challenge
-Nos primeiros lances a IA joga solto. Do meio da partida em diante ela captura peças feridas e protege as suas. A derrota (xeque-mate) só reinicia a partida, com revanche a uma tecla. Mais tarde, subir o nível da IA ou dar cartas a ela endurece o jogo. *(provisional)*
+Três lutas por andar; a terceira é um chefe. O oponente ganha passivas (do mesmo conjunto de efeitos) conforme o andar: nenhuma na luta 1 do andar 1, mais uma por andar, e o chefe recebe andar + 2 passivas, mais HP e ataque. A IA fica mais afiada a cada andar (Fácil, Médio, Difícil). Levar xeque-mate encerra a jornada; as moedas ficam para a loja.
 
 ## Core loop
-- Montar o deck: escolher 4 cartas passivas que reforçam tipos de peça.
-- Mover pelo xadrez normal e ler a prévia de cada captura (dano dos dois lados, crítico).
-- Capturar: duelo automático; o golpe pode matar, ferir, ou sofrer revide e voltar.
-- Jogar até o xeque-mate; revanche, ajustando o deck.
-- Leads: o xadrez manda nos movimentos, no turno, no xeque/mate e na IA; o RPG tático manda nos atributos, no duelo e na prévia de odds; o card battler manda no deck montado antes da partida. *(inferred (strong))*
+- Escolher 1 de 3 efeitos no início da jornada, a cada eliminação e a cada vitória.
+- Mover pelo xadrez normal e ler a prévia de cada captura (dano dos dois lados, crítico, espinhos, pacto).
+- Capturar: duelo automático; o golpe pode matar, ferir, envenenar, ou sofrer revide e voltar.
+- Vencer: moedas e mais um efeito; subir de oponente até cair. Morrer: gastar as moedas em melhorias permanentes e skins, e começar outra jornada.
+- Leads: o xadrez manda nos movimentos, no turno, no xeque/mate e na IA; o RPG tático manda nos atributos, no duelo e na prévia; o roguelike manda na jornada, nas escolhas de efeito, nos chefes e na loja.
 
 ## Goal & fail state
-- Dar xeque-mate na IA. Levar xeque-mate é a derrota. O rei não entra em duelo e é capturado só por mate. *(provisional)*
+- Subir o mais alto possível: cada xeque-mate dado é uma vitória e um oponente a mais. Levar xeque-mate encerra a jornada. Empate repete a luta. O rei não entra em duelo e é capturado só por mate.
 
 ## Features
 - [x] Xadrez completo: movimentos legais, xeque, mate, roque, promoção, afogamento.
-- [x] Atributos por peça (HP, ataque, defesa, crítico) com barra de HP; o dano persiste na partida.
+- [x] Atributos por peça (HP, ataque, defesa, crítico); o dano persiste na partida.
 - [x] Duelo de captura: o atacante bate primeiro; se o defensor sobrevive, revida uma vez e o atacante volta para sua casa.
-- [x] Prévia do duelo ao passar o mouse, com dano dos dois lados e a chance real de crítico.
-- [x] Tela de deck: escolher 4 de umas 10 cartas passivas por tipo de peça, com deck pronto a uma tecla.
-- [x] IA com nível escolhível, que comete pequenos erros e considera o resultado dos duelos.
-- [x] Fim de partida no tabuleiro (rei tombado, fanfarra) e revanche com uma tecla.
+- [x] Prévia do duelo ao passar o mouse, com dano dos dois lados, chance real de crítico, espinhos e pacto.
+- [x] Escolha 1 de 3 efeitos no início da jornada, a cada eliminação e a cada vitória, com rerolagem.
+- [x] 28 efeitos em 5 builds (dano, veneno, defesa, reviver, sangue), acumuláveis, com sinergia: as opções puxam para as builds que você já tem; alguns só aparecem quando a build começou (Toxina e Praga pedem uma fonte de veneno, Fênix pede Ressurreição).
+- [x] Veneno por acúmulo, Segunda Chance, Ressurreição, Espinhos, Vampirismo, Mártir, Pacto de Sangue, Fúria, Ouro Rubro.
+- [x] Jornada: 3 lutas por andar, a terceira um chefe; o oponente ganha passivas e força a cada andar.
+- [x] Moedas por vitória (andar, chefe, peças de pé, Ouro Rubro) e acampamento com 7 melhorias permanentes e 5 skins, guardados no navegador.
+- [x] 3D isométrico com peças torneadas, tochas, sombras e câmera que gira.
+- [x] Fim da jornada com resumo e volta ao acampamento.
 
 ## Your systems
 - movimentos do xadrez comum · in the slice
 - atributos das peças (ataque, defesa, crítico, HP) · in the slice
 - duelo ao capturar · in the slice
-- cartas de habilidade que mudam atributos e comportamento · in the slice
+- efeitos 1 de 3 (substituem as cartas) com builds · in the slice
+- jornada de oponentes com chefe a cada 3 · in the slice
+- passivas da IA · in the slice
+- moedas e loja permanente · in the slice
+- skins das peças em 3D · in the slice
 
 ## Keep
 -
@@ -67,14 +77,13 @@ Nos primeiros lances a IA joga solto. Do meio da partida em diante ela captura p
 - Dica do melhor lance e revisão da partida: change it after play
 - Relógio por lado: change it after play
 - Variantes e regras da casa: change it after play
-- Coleção de cartas que cresce com pacotes: add it as a feature
-- Campanha de oponentes em mapa: grow it
-- Muitos conjuntos de cartas e palavras-chave: grow it
+- Mapa com caminhos ramificados entre lutas: change it after play
+- Lojas e eventos no meio da jornada: change it after play
 
 ## Build order
-1. A fatia: uma partida completa contra a IA: deck → xadrez com duelos → xeque-mate (vitória ou derrota) → revanche.
-2. Prévia do duelo e juice do combate (choque, faíscas de crítico, números).
-3. Equilibrar atributos e cartas em `config.js`.
+1. A fatia: acampamento → jornada → escolha de efeito → partida com duelos → eliminação → escolha → vitória (moedas + escolha) → próximo oponente; derrota → acampamento.
+2. 3D isométrico, prévia do duelo e juice do combate.
+3. Equilibrar efeitos, chefes e moedas em `config.js`.
 
 ---
 **Kill condition:** se, depois de duas rodadas de ajuste, os duelos parecerem só sorte que estraga o xadrez. *(guessed)*
