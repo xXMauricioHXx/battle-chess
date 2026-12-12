@@ -1,0 +1,1587 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: Transformar captura em duelo com HP deixa o xadrez mais interessante, ou só mais aleatório? -->
+<!-- Date: 2026-12-10 (iteration 1: roguelike de efeitos + 3D isométrico, 2026-12-11) -->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duelo de Peças</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0b11; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  #wrap { position: relative; margin: 0 auto; }
+  #wrap canvas { position: absolute; left: 0; top: 0; display: block; }
+  #game { cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="gl"></canvas><canvas id="game"></canvas></div>
+<script src="vendor/three.js"></script>
+<script src="config.js"></script>
+<script>
+'use strict';
+// Duelo de Peças: a chess roguelike. Every capture is a duel of attack, defence, crit and HP.
+// Pick 1 of 3 effects at the start of the run, after each elimination and after each win; climb
+// through opponents (every third one is a boss with passives); coins buy permanent upgrades.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;
+const W = 1280, H = 720;
+const FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+const TITLE = 'Duelo de Peças';
+const CONTROLS = [
+  'Mouse: clique numa peça sua, depois numa casa iluminada',
+  'Passe o mouse num alvo vermelho: prévia do duelo',
+  '1 2 3: escolher efeito   ·   R: rerolar as opções',
+  'Q / E: girar a câmera   ·   T: ameaças   ·   M: som',
+];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+const CHEAP = params.get('render') === 'cheap';
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+let fxSeed = 99; // visual-only randomness (sparks), kept apart from gameplay rolls
+function fxRand() { fxSeed = (fxSeed * 1103515245 + 12345) & 0x7fffffff; return fxSeed / 0x7fffffff; }
+const events = [];
+
+// ---- Screen: a WebGL canvas for the board, a 2D canvas over it for the HUD ----------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const glCanvas = document.getElementById('gl');
+const ctx = canvas.getContext('2d');
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: !CHEAP });
+renderer.setPixelRatio(CHEAP ? 0.5 : (devicePixelRatio || 1));
+renderer.shadowMap.enabled = !CHEAP;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H), r = s * (devicePixelRatio || 1);
+  const cw = Math.round(W * s), ch = Math.round(H * s);
+  wrap.style.width = cw + 'px'; wrap.style.height = ch + 'px';
+  wrap.style.marginTop = Math.max(0, Math.floor((innerHeight - ch) / 2)) + 'px';
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0);
+  renderer.setSize(cw, ch);
+}
+addEventListener('resize', fit); fit();
+function text(s, x, y, size, c, align = 'center', weight = '') {
+  ctx.fillStyle = c; ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function textO(s, x, y, size, c, weight = 'bold') { // outlined, for numbers over the board
+  ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = '#120c08';
+  ctx.strokeText(s, x, y); ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function wrapText(s, maxW, size, weight = '') {
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  const words = s.split(' '), lines = []; let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = k => 1 - Math.pow(1 - k, 3);
+const pct = v => `${Math.round(v * 100)}%`;
+const inR = (p, r) => p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+
+// ---- Input: keys by position (event.code), mouse in logical pixels ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('blur', () => down.clear());
+const mouse = { x: -1, y: -1, moved: false, clicks: [] };
+function toLogical(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+addEventListener('pointermove', e => { const p = toLogical(e); mouse.x = p.x; mouse.y = p.y; mouse.moved = true; });
+addEventListener('pointerdown', e => { startAudio(); const p = toLogical(e); mouse.x = p.x; mouse.y = p.y; mouse.moved = true; mouse.clicks.push({ ...p, up: false }); });
+addEventListener('pointerup', e => { const p = toLogical(e); mouse.clicks.push({ ...p, up: true }); });
+const clickedIn = r => mouse.clicks.some(c => !c.up && inR(c, r));
+
+// ---- Audio --------------------------------------------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, delay = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+const snd = {
+  select() { tone(520, 0.05, 'triangle', 0.15); },
+  move() { tone(330, 0.07, 'triangle', 0.25); tone(196, 0.08, 'square', 0.06, 0.03); },
+  hit() { tone(140, 0.12, 'square', 0.22); tone(85, 0.2, 'sawtooth', 0.18); },
+  crit() { tone(880, 0.08, 'square', 0.18); tone(1320, 0.14, 'square', 0.14, 0.06); tone(1760, 0.12, 'triangle', 0.1, 0.12); },
+  kill() { tone(70, 0.35, 'triangle', 0.35); tone(55, 0.4, 'sawtooth', 0.12, 0.05); },
+  card() { tone(660, 0.06, 'triangle', 0.15); tone(990, 0.08, 'triangle', 0.1, 0.05); },
+  pick() { [523, 784, 1047].forEach((f, i) => tone(f, 0.18, 'triangle', 0.14, i * 0.06)); },
+  poison() { tone(220, 0.15, 'sawtooth', 0.08); tone(180, 0.2, 'sine', 0.12, 0.05); },
+  revive() { [392, 523, 659, 784].forEach((f, i) => tone(f, 0.25, 'sine', 0.16, i * 0.08)); },
+  coin() { tone(1318, 0.06, 'square', 0.1); tone(1760, 0.12, 'square', 0.08, 0.06); },
+  win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.35, 'square', 0.16, i * 0.15)); },
+  lose() { [392, 330, 262, 196].forEach((f, i) => tone(f, 0.4, 'triangle', 0.2, i * 0.2)); },
+};
+
+// ---- Pieces --------------------------------------------------------------------------------
+const KEY = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const NAMES = { p: 'Peão', n: 'Cavalo', b: 'Bispo', r: 'Torre', q: 'Dama', k: 'Rei' };
+const HEIGHT = { p: 0.72, n: 0.98, b: 1.12, r: 0.92, q: 1.16, k: 1.36 };
+const opp = s => (s === 'w' ? 'b' : 'w');
+const sqName = sq => 'abcdefgh'[sq & 7] + (8 - (sq >> 3));
+const sqXZ = sq => [(sq & 7) - 3.5, (sq >> 3) - 3.5];
+
+// ---- Effects: the builds -------------------------------------------------------------------
+const TAGS = {
+  dano:    { name: 'Dano',    color: '#ff9a3a' },
+  veneno:  { name: 'Veneno',  color: '#86e04a' },
+  defesa:  { name: 'Defesa',  color: '#6ab4ff' },
+  reviver: { name: 'Reviver', color: '#ffe27a' },
+  sangue:  { name: 'Sangue',  color: '#ff4a5e' },
+};
+const POISON_SRC = ['veneno', 'nuvem', 'revtox'];
+const EFFECTS = [
+  { id: 'lamina', tag: 'dano', name: 'Lâmina Afiada', text: n => `Suas peças +${n * tune.fx_lamina_atk} de ataque.` },
+  { id: 'olho', tag: 'dano', name: 'Olho Certeiro', text: n => `Suas peças +${pct(n * tune.fx_olho_crit)} de chance de crítico.` },
+  { id: 'brutal', tag: 'dano', name: 'Golpe Brutal', rare: true, text: n => `Seus críticos multiplicam o dano por x${tune.crit_mult + n * tune.fx_brutal_mult}.` },
+  { id: 'investida', tag: 'dano', name: 'Investida', text: n => `Ao atacar, sua peça causa +${n * tune.fx_investida_dmg} de dano no golpe.` },
+  { id: 'executor', tag: 'dano', name: 'Executor', rare: true, text: n => `+${pct(n * tune.fx_executor_mult)} de dano contra peças com metade do HP ou menos.` },
+  { id: 'gloria', tag: 'dano', name: 'Sede de Glória', text: n => `Ao eliminar, a peça ganha +${n * tune.fx_gloria_atk} de ataque até o fim da partida.` },
+  { id: 'veneno', tag: 'veneno', name: 'Lâmina Envenenada', text: n => `Seus golpes aplicam ${n * tune.fx_veneno_stacks} de veneno. Veneno tira 1 HP por acúmulo no turno do dono, e diminui 1.` },
+  { id: 'revtox', tag: 'veneno', name: 'Revide Tóxico', text: n => `Quem atacar uma peça sua recebe ${n * tune.fx_revtox_stacks} de veneno.` },
+  { id: 'nuvem', tag: 'veneno', name: 'Nuvem Tóxica', text: n => `Ao eliminar, os inimigos vizinhos ao alvo recebem ${n * tune.fx_nuvem_stacks} de veneno.` },
+  { id: 'toxina', tag: 'veneno', name: 'Toxina Concentrada', needs: 'poison', text: n => `Todo veneno que você aplica tem +${n * tune.fx_toxina_extra} de acúmulo.` },
+  { id: 'corrosao', tag: 'veneno', name: 'Corrosão', needs: 'poison', text: n => `Inimigos envenenados têm -${n * tune.fx_corrosao_def} de defesa.` },
+  { id: 'praga', tag: 'veneno', name: 'Praga', rare: true, unique: true, needs: 'poison', text: () => 'Seu veneno não diminui com o tempo.' },
+  { id: 'ferro', tag: 'defesa', name: 'Escudo de Ferro', text: n => `Suas peças +${n * tune.fx_ferro_def} de defesa.` },
+  { id: 'pele', tag: 'defesa', name: 'Pele de Pedra', text: n => `Suas peças +${n * tune.fx_pele_hp} de HP máximo.` },
+  { id: 'espinhos', tag: 'defesa', name: 'Espinhos', text: n => `Quem atacar uma peça sua sofre ${n * tune.fx_espinhos_dmg} de dano.` },
+  { id: 'fortaleza', tag: 'defesa', name: 'Fortaleza', text: n => `Seus revides causam +${pct(n * tune.fx_fortaleza_mult)} de dano.` },
+  { id: 'guarda', tag: 'defesa', name: 'Guarda Real', text: n => `Peças vizinhas ao seu Rei +${n * tune.fx_guarda_def} de defesa.` },
+  { id: 'balsamo', tag: 'defesa', name: 'Bálsamo', text: n => `Após cada lance seu, suas peças feridas recuperam ${n * tune.fx_balsamo_hp} HP.` },
+  { id: 'segunda', tag: 'reviver', name: 'Segunda Chance', text: n => `Em cada partida, ${n === 1 ? 'a primeira peça sua que cairia fica' : `as ${n} primeiras peças suas que cairiam ficam`} com 1 HP.` },
+  { id: 'ressur', tag: 'reviver', name: 'Ressurreição', rare: true, text: n => `A cada ${ressurEvery(n)} eliminações, sua peça perdida mais valiosa volta ao tabuleiro com metade do HP.` },
+  { id: 'fenix', tag: 'reviver', name: 'Chama da Fênix', needs: 'revive', text: n => `Peças revividas voltam com HP cheio e +${n * tune.fx_fenix_atk} de ataque.` },
+  { id: 'vampiro', tag: 'reviver', name: 'Vampirismo', text: n => `Suas peças curam ${pct(n * tune.fx_vampiro_heal)} do dano que causam.` },
+  { id: 'martir', tag: 'reviver', name: 'Mártir', text: n => `Quando uma peça sua cai, as vizinhas curam ${n * tune.fx_martir_heal} HP e ganham +1 de ataque.` },
+  { id: 'pacto', tag: 'sangue', name: 'Pacto de Sangue', text: n => `Ao atacar, sua peça perde ${n * tune.fx_pacto_cost} HP (nunca abaixo de 1) e causa +${n * tune.fx_pacto_dmg} de dano.` },
+  { id: 'furia', tag: 'sangue', name: 'Fúria', text: n => `+${n} de ataque para cada ${tune.fx_furia_per_hp} HP que a peça perdeu.` },
+  { id: 'frenesi', tag: 'sangue', name: 'Frenesi', text: n => `Peças com metade do HP ou menos: +${pct(n * tune.fx_frenesi_crit)} de crítico.` },
+  { id: 'sangue', tag: 'sangue', name: 'Sangue por Sangue', text: n => `Sempre que uma peça sua perde HP e sobrevive, ganha +${n * tune.fx_sangue_atk} de ataque na partida.` },
+  { id: 'ouro', tag: 'sangue', name: 'Ouro Rubro', rare: true, text: n => `Na vitória, +${(n * tune.fx_ouro_per_hp).toFixed(1).replace('.0', '')} moeda por HP que suas peças perderam.` },
+];
+const EFFECT = Object.fromEntries(EFFECTS.map(e => [e.id, e]));
+const AI_POOL = ['lamina', 'ferro', 'pele', 'olho', 'espinhos', 'veneno', 'vampiro', 'segunda', 'fortaleza', 'brutal', 'furia', 'investida', 'revtox'];
+const ressurEvery = n => Math.max(1, tune.fx_ressur_every - (n - 1));
+const nfx = (R, side, id) => R.fx[side][id] || 0;
+
+// ---- Opponents: three per floor, the third a boss --------------------------------------------
+const FOES = ['Recruta de Obsidiana', 'Guarda Cinzenta', 'Capitão Carmesim', 'Cavaleiro do Breu', 'Senhora das Cinzas',
+  'Arauto Sombrio', 'Sentinela Rubra', 'Duque de Ônix', 'Baronesa Ferrugem', 'Inquisidor Pálido'];
+const BOSSES = ['O Bispo Negro', 'A Rainha Rubra', 'O Rei Sem Coroa', 'A Dama Venenosa', 'O Arquiteto de Ossos', 'O Último Xeque'];
+const LEVELS = [
+  { name: 'Fácil', depth: 1, noise: () => tune.ai_noise_easy, blunder: () => tune.ai_blunder_easy },
+  { name: 'Médio', depth: 2, noise: () => tune.ai_noise_medium, blunder: () => tune.ai_blunder_medium },
+  { name: 'Difícil', depth: 2, noise: () => tune.ai_noise_hard, blunder: () => 0 },
+];
+function foeFor(n) {
+  const ante = Math.ceil(n / 3), slot = (n - 1) % 3, boss = slot === 2;
+  const name = boss ? BOSSES[(ante - 1) % BOSSES.length] : FOES[(ante - 1) * 2 + slot] || FOES[(n * 7) % FOES.length];
+  const count = boss ? ante + tune.boss_extra_passives : slot === 1 ? ante : ante - 1;
+  const fx = {};
+  for (let i = 0; i < count; i++) { const id = AI_POOL[Math.floor(rng() * AI_POOL.length)]; fx[id] = Math.min(tune.max_stacks, (fx[id] || 0) + 1); }
+  const mods = {
+    atk: tune.foe_atk_per_ante * (ante - 1) + (boss ? tune.boss_atk_bonus : 0), def: 0, hp: 0,
+    hpMul: (1 + tune.foe_hp_per_ante * (ante - 1)) * (boss ? tune.boss_hp_mult : 1),
+  };
+  return { n, ante, slot, boss, name, fx, mods, level: Math.min(2, ante - 1 + (slot > 0 ? 1 : 0)) };
+}
+
+// ---- Meta: coins, permanent upgrades, skins (kept in this browser) ---------------------------
+const UPGRADES = [
+  { id: 'atk', name: 'Treino de Armas', max: 3, text: () => `+${tune.up_atk} de ataque em todas as peças` },
+  { id: 'def', name: 'Armadura Forjada', max: 3, text: () => `+${tune.up_def} de defesa em todas as peças` },
+  { id: 'hp', name: 'Vitalidade', max: 3, text: () => `+${tune.up_hp} de HP em todas as peças` },
+  { id: 'choices', name: 'Olhar Sábio', max: 2, text: () => '+1 opção em cada escolha de efeito' },
+  { id: 'reroll', name: 'Dados Viciados', max: 3, text: () => '+1 rerolagem por partida' },
+  { id: 'start', name: 'Bênção Inicial', max: 2, text: () => '+1 escolha de efeito no início da jornada' },
+  { id: 'greed', name: 'Ganância', max: 3, text: () => `+${pct(tune.up_greed)} de moedas nas vitórias` },
+];
+const SKINS = [
+  { id: 'marfim', name: 'Marfim Real', body: 0xe9dcc0, accent: 0xd9a531, metal: 0.05, rough: 0.5 },
+  { id: 'cristal', name: 'Cristal Glacial', body: 0x9fdcff, accent: 0xf2fbff, metal: 0.1, rough: 0.08, emissive: 0x123a5a, opacity: 0.8 },
+  { id: 'bronze', name: 'Bronze Antigo', body: 0xb27a3c, accent: 0x46c4a6, metal: 0.85, rough: 0.35 },
+  { id: 'jade', name: 'Jade Imperial', body: 0x3aa86a, accent: 0xf2cf6a, metal: 0.15, rough: 0.28, emissive: 0x06200f },
+  { id: 'osso', name: 'Osso e Sombra', body: 0xd8cfb8, accent: 0x6a2a8a, metal: 0, rough: 0.8, emissive: 0x100818 },
+];
+const META_KEY = 'duelo-de-pecas-meta-v1';
+const FRESH = params.get('fresh') === '1';
+function defaultMeta() { return { coins: 0, best: 0, runs: 0, up: {}, skins: ['marfim'], skin: 'marfim' }; }
+function loadMeta() {
+  if (FRESH) return defaultMeta();
+  try { const m = JSON.parse(localStorage.getItem(META_KEY)); if (m && typeof m.coins === 'number') return Object.assign(defaultMeta(), m); } catch (e) { /* no storage */ }
+  return defaultMeta();
+}
+function saveMeta() { if (FRESH) return; try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) { /* no storage */ } }
+const meta = loadMeta();
+const upLv = id => meta.up[id] || 0;
+const upCost = u => Math.round(tune.shop_base_cost * Math.pow(tune.shop_cost_growth, upLv(u.id)));
+
+// ---- Attributes ---------------------------------------------------------------------------
+const base = (t, k) => tune[`${KEY[t]}_${k}`];
+function maxHp(p, R) {
+  const m = R.mods[p.side];
+  return Math.max(1, Math.round((base(p.type, 'hp') + m.hp + nfx(R, p.side, 'pele') * tune.fx_pele_hp) * m.hpMul));
+}
+function nearKing(board, sq, side) {
+  const r = sq >> 3, c = sq & 7;
+  for (const [dr, dc] of K_OFF) {
+    const rr = r + dr, cc = c + dc;
+    if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+    const q = board[rr * 8 + cc];
+    if (q && q.side === side && q.type === 'k') return true;
+  }
+  return false;
+}
+/** Effective attributes of the piece on sq, with its side's effects and modifiers applied. */
+function statsAt(board, sq, R) {
+  const p = board[sq], s = p.side, f = R.fx[s], o = R.fx[opp(s)], m = R.mods[s], max = maxHp(p, R);
+  let atk = base(p.type, 'atk') + p.bonus + m.atk + (f.lamina || 0) * tune.fx_lamina_atk;
+  if (f.furia) atk += Math.floor(Math.max(0, max - p.hp) / tune.fx_furia_per_hp) * f.furia;
+  let def = base(p.type, 'def') + m.def + (f.ferro || 0) * tune.fx_ferro_def;
+  if (f.guarda && p.type !== 'k' && nearKing(board, sq, s)) def += f.guarda * tune.fx_guarda_def;
+  if (p.poison > 0 && o.corrosao) def -= o.corrosao * tune.fx_corrosao_def;
+  let crit = base(p.type, 'crit') + (f.olho || 0) * tune.fx_olho_crit;
+  if (f.frenesi && p.hp * 2 <= max) crit += f.frenesi * tune.fx_frenesi_crit;
+  return { atk, def: Math.max(0, def), crit: clamp01(crit), max, critMult: tune.crit_mult + (f.brutal || 0) * tune.fx_brutal_mult };
+}
+
+// ---- Duel -------------------------------------------------------------------------------
+/** The numbers of a duel before it is rolled. */
+function duelPlan(board, from, capSq, R) {
+  const A = statsAt(board, from, R), D = statsAt(board, capSq, R);
+  const pa = board[from], pd = board[capSq], fa = R.fx[pa.side], fd = R.fx[pd.side];
+  let hit = Math.max(tune.min_damage, A.atk + tune.attack_bonus + (fa.investida || 0) * tune.fx_investida_dmg + (fa.pacto || 0) * tune.fx_pacto_dmg - D.def);
+  if (fa.executor && pd.hp * 2 <= D.max) hit = Math.round(hit * (1 + fa.executor * tune.fx_executor_mult));
+  let ctr = Math.max(tune.min_damage, D.atk - A.def);
+  if (fd.fortaleza) ctr = Math.round(ctr * (1 + fd.fortaleza * tune.fx_fortaleza_mult));
+  return {
+    A, D, hit, hitC: Math.round(hit * A.critMult), ctr, ctrC: Math.round(ctr * D.critMult),
+    thorns: (fd.espinhos || 0) * tune.fx_espinhos_dmg, pact: (fa.pacto || 0) * tune.fx_pacto_cost,
+  };
+}
+/** Every way a duel can end, each with its probability. pos: {board, ep, saves}. */
+function duelOutcomes(pos, mv, R) {
+  const P = duelPlan(pos.board, mv.from, mv.capSq, R), pd = pos.board[mv.capSq], out = [];
+  const saved = pos.saves[pd.side] > 0;
+  for (const crit of [false, true]) {
+    const pc = crit ? P.A.crit : 1 - P.A.crit;
+    if (pc <= 0) continue;
+    const dmg = crit ? P.hitC : P.hit, kill = pd.hp - dmg <= 0 && !saved;
+    if (kill) { out.push({ p: pc, crit, dmg, kill, counter: null, P }); continue; }
+    for (const cc of [false, true]) {
+      const pcc = cc ? P.D.crit : 1 - P.D.crit;
+      if (pcc <= 0) continue;
+      out.push({ p: pc * pcc, crit, dmg, kill: false, counter: { crit: cc, dmg: cc ? P.ctrC : P.ctr }, P });
+    }
+  }
+  return out;
+}
+function rollDuel(pos, mv, R) {
+  const ocs = duelOutcomes(pos, mv, R); let r = rng();
+  for (const oc of ocs) { if (r < oc.p) return oc; r -= oc.p; }
+  return ocs[ocs.length - 1];
+}
+
+// ---- Chess rules -------------------------------------------------------------------------
+const N_OFF = [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];
+const K_OFF = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+const DIAG = [[-1, -1], [-1, 1], [1, -1], [1, 1]], ORTH = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+function neighbours(sq) {
+  const r = sq >> 3, c = sq & 7, out = [];
+  for (const [dr, dc] of K_OFF) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) out.push(rr * 8 + cc); }
+  return out;
+}
+function attacked(board, sq, by) {
+  const r = sq >> 3, c = sq & 7;
+  const pr = by === 'w' ? r + 1 : r - 1;
+  if (pr >= 0 && pr < 8) for (const dc of [-1, 1]) {
+    const cc = c + dc; if (cc < 0 || cc > 7) continue;
+    const q = board[pr * 8 + cc]; if (q && q.side === by && q.type === 'p') return true;
+  }
+  for (const [offs, t] of [[N_OFF, 'n'], [K_OFF, 'k']]) for (const [dr, dc] of offs) {
+    const rr = r + dr, cc = c + dc; if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+    const q = board[rr * 8 + cc]; if (q && q.side === by && q.type === t) return true;
+  }
+  for (const [dirs, t] of [[DIAG, 'b'], [ORTH, 'r']]) for (const [dr, dc] of dirs) {
+    let rr = r + dr, cc = c + dc;
+    while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+      const q = board[rr * 8 + cc];
+      if (q) { if (q.side === by && (q.type === t || q.type === 'q')) return true; break; }
+      rr += dr; cc += dc;
+    }
+  }
+  return false;
+}
+const kingSq = (board, side) => board.findIndex(p => p && p.side === side && p.type === 'k');
+const inCheck = (board, side) => { const k = kingSq(board, side); return k >= 0 && attacked(board, k, opp(side)); };
+
+/** Pseudo-legal moves. A king is never a capture target: it falls only to checkmate. */
+function genMoves(board, side, ep) {
+  const out = [], add = (f, t, cap, flag = '') => out.push({ from: f, to: t, capSq: cap, flag });
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq]; if (!p || p.side !== side) continue;
+    const r = sq >> 3, c = sq & 7;
+    if (p.type === 'p') {
+      const d = side === 'w' ? -1 : 1, r1 = r + d;
+      if (r1 < 0 || r1 > 7) continue;
+      const t = r1 * 8 + c;
+      if (!board[t]) {
+        add(sq, t, -1);
+        const st = side === 'w' ? 6 : 1;
+        if (r === st && !board[(r + 2 * d) * 8 + c]) add(sq, (r + 2 * d) * 8 + c, -1);
+      }
+      for (const dc of [-1, 1]) {
+        const cc = c + dc; if (cc < 0 || cc > 7) continue;
+        const t2 = r1 * 8 + cc, q = board[t2];
+        if (q) { if (q.side !== side && q.type !== 'k') add(sq, t2, t2); } else if (t2 === ep) add(sq, t2, r * 8 + cc, 'ep');
+      }
+    } else if (p.type === 'n' || p.type === 'k') {
+      for (const [dr, dc] of (p.type === 'n' ? N_OFF : K_OFF)) {
+        const rr = r + dr, cc = c + dc; if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+        const t = rr * 8 + cc, q = board[t];
+        if (!q) add(sq, t, -1); else if (q.side !== side && q.type !== 'k') add(sq, t, t);
+      }
+      if (p.type === 'k' && !p.moved) {
+        const row = side === 'w' ? 7 : 0, o = opp(side);
+        if (sq === row * 8 + 4 && !attacked(board, sq, o)) {
+          const rk = board[row * 8 + 7], rq = board[row * 8];
+          if (rk && rk.type === 'r' && rk.side === side && !rk.moved && !board[row * 8 + 5] && !board[row * 8 + 6]
+            && !attacked(board, row * 8 + 5, o) && !attacked(board, row * 8 + 6, o)) add(sq, row * 8 + 6, -1, 'K');
+          if (rq && rq.type === 'r' && rq.side === side && !rq.moved && !board[row * 8 + 1] && !board[row * 8 + 2]
+            && !board[row * 8 + 3] && !attacked(board, row * 8 + 3, o) && !attacked(board, row * 8 + 2, o)) add(sq, row * 8 + 2, -1, 'Q');
+        }
+      }
+    } else {
+      const dirs = p.type === 'b' ? DIAG : p.type === 'r' ? ORTH : DIAG.concat(ORTH);
+      for (const [dr, dc] of dirs) {
+        let rr = r + dr, cc = c + dc;
+        while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+          const t = rr * 8 + cc, q = board[t];
+          if (!q) add(sq, t, -1);
+          else { if (q.side !== side && q.type !== 'k') add(sq, t, t); break; }
+          rr += dr; cc += dc;
+        }
+      }
+    }
+  }
+  return out;
+}
+/** Legal moves: judged as if every capture succeeds, so the king is safe when it does. */
+function legalMoves(board, side, ep) {
+  const o = opp(side), out = [];
+  for (const m of genMoves(board, side, ep)) {
+    const b = board.slice(), p = b[m.from];
+    b[m.to] = p; b[m.from] = null; if (m.flag === 'ep') b[m.capSq] = null;
+    const ks = p.type === 'k' ? m.to : kingSq(b, side);
+    if (ks < 0 || !attacked(b, ks, o)) out.push(m);
+  }
+  return out;
+}
+/**
+ * Apply a move with a rolled duel outcome (oc, or null for no duel), every effect included.
+ * Returns the new position {board, ep, saves} plus ev (what happened, for the screen) and bled.
+ */
+function makeMove(pos, mv, oc, R) {
+  const b = pos.board.slice(), saves = { ...pos.saves }, ev = [], bled = { w: 0, b: 0 };
+  const p = { ...b[mv.from] }, side = p.side, o = opp(side), fa = R.fx[side], fd = R.fx[o];
+  const hurt = (pc, dmg, who) => {
+    if (dmg <= 0) return;
+    const before = pc.hp; pc.hp -= dmg; bled[pc.side] += Math.min(before, dmg);
+    if (pc.hp <= 0 && saves[pc.side] > 0) { pc.hp = 1; saves[pc.side]--; ev.push({ k: 'save', who }); }
+    if (pc.hp > 0 && R.fx[pc.side].sangue) { pc.bonus += R.fx[pc.side].sangue * tune.fx_sangue_atk; ev.push({ k: 'blood', who }); }
+  };
+  const heal = (pc, amt, who) => { const m = maxHp(pc, R), h = Math.min(m - pc.hp, amt); if (h > 0) { pc.hp += h; ev.push({ k: 'heal', who, amt: h }); } };
+  const poisonAmt = (f, k) => (k > 0 ? k + (f.toxina || 0) * tune.fx_toxina_extra : 0);
+  const martyr = (sq, s) => {
+    const k = nfx(R, s, 'martir'); if (!k) return;
+    for (const q of neighbours(sq)) {
+      const a = b[q]; if (!a || a.side !== s) continue;
+      const c = { ...a }; heal(c, k * tune.fx_martir_heal, q); c.bonus += 1; b[q] = c;
+    }
+    ev.push({ k: 'martyr', who: sq });
+  };
+  let moved = true;
+  if (mv.capSq >= 0 && p.type !== 'k') {
+    const P = oc.P, d = { ...b[mv.capSq] };
+    if (P.pact) {
+      const lost = Math.min(P.pact, p.hp - 1);
+      if (lost > 0) { p.hp -= lost; bled[side] += lost; ev.push({ k: 'pact', who: 'a', amt: lost }); if (fa.sangue) { p.bonus += fa.sangue * tune.fx_sangue_atk; } }
+    }
+    hurt(d, oc.dmg, 'd');
+    if (fa.vampiro) heal(p, Math.round(oc.dmg * fa.vampiro * tune.fx_vampiro_heal), 'a');
+    if (fa.veneno && d.hp > 0) { const k = poisonAmt(fa, fa.veneno * tune.fx_veneno_stacks); d.poison += k; ev.push({ k: 'poison', who: 'd', amt: k }); }
+    if (P.thorns) { hurt(p, P.thorns, 'a'); ev.push({ k: 'thorns', who: 'a', amt: P.thorns }); }
+    if (fd.revtox) { const k = poisonAmt(fd, fd.revtox * tune.fx_revtox_stacks); p.poison += k; ev.push({ k: 'poison', who: 'a', amt: k }); }
+    if (oc.kill) {
+      b[mv.capSq] = null;
+      if (fa.gloria) p.bonus += fa.gloria * tune.fx_gloria_atk;
+      if (fa.nuvem) for (const q of neighbours(mv.capSq)) {
+        const e = b[q]; if (!e || e.side !== o || e.type === 'k') continue;
+        const k = poisonAmt(fa, fa.nuvem * tune.fx_nuvem_stacks); b[q] = { ...e, poison: e.poison + k }; ev.push({ k: 'poison', who: q, amt: k });
+      }
+      martyr(mv.capSq, o);
+    } else {
+      moved = false;
+      if (oc.counter) { hurt(p, oc.counter.dmg, 'a'); if (fd.vampiro && p.hp > -999) heal(d, Math.round(oc.counter.dmg * fd.vampiro * tune.fx_vampiro_heal), 'd'); }
+      b[mv.capSq] = d;
+    }
+    if (p.hp <= 0) { b[mv.from] = null; if (oc.kill) moved = false; martyr(mv.from, side); }
+  } else if (mv.capSq >= 0) b[mv.capSq] = null;
+  let nep = -1;
+  if (moved && p.hp > 0) {
+    b[mv.from] = null; p.moved = true;
+    if (p.type === 'p' && (mv.to < 8 || mv.to >= 56)) {
+      const frac = p.hp / maxHp(p, R); p.type = 'q'; p.hp = Math.max(1, Math.round(frac * maxHp(p, R)));
+    }
+    b[mv.to] = p;
+    const row = mv.to & ~7;
+    if (mv.flag === 'K') { b[row + 5] = { ...b[row + 7], moved: true }; b[row + 7] = null; }
+    if (mv.flag === 'Q') { b[row + 3] = { ...b[row], moved: true }; b[row] = null; }
+    if (p.type === 'p' && Math.abs(mv.to - mv.from) === 16) nep = (mv.from + mv.to) / 2;
+  } else if (p.hp > 0) b[mv.from] = p;
+  if (fa.balsamo) for (let i = 0; i < 64; i++) {
+    const q = b[i]; if (!q || q.side !== side) continue;
+    const m = maxHp(q, R); if (q.hp < m) b[i] = { ...q, hp: Math.min(m, q.hp + fa.balsamo * tune.fx_balsamo_hp) };
+  }
+  return { board: b, ep: nep, saves, ev, bled };
+}
+let pieceId = 0;
+function initialBoard(R) {
+  const b = new Array(64).fill(null), back = 'rnbqkbnr';
+  const put = (sq, type, side) => { const p = { type, side, hp: 0, bonus: 0, poison: 0, moved: false, id: pieceId++, home: sq }; p.hp = maxHp(p, R); b[sq] = p; };
+  for (let c = 0; c < 8; c++) {
+    put(c, back[c], 'b'); put(8 + c, 'p', 'b'); put(48 + c, 'p', 'w'); put(56 + c, back[c], 'w');
+  }
+  return b;
+}
+
+// ---- AI: expected value over duel outcomes, one or two plies -----------------------------
+function evalBoard(board, R) { // positive is good for the AI (black)
+  let s = 0;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq]; if (!p || p.type === 'k') continue;
+    const r = sq >> 3, c = sq & 7, hp = Math.max(0, p.hp - p.poison * 1.5);
+    let v = tune['value_' + p.type] * (0.45 + 0.55 * hp / maxHp(p, R));
+    if (p.type === 'n' || p.type === 'b') v += 0.04 * ((3.5 - Math.abs(c - 3.5)) + (3.5 - Math.abs(r - 3.5)));
+    if (p.type === 'p') v += 0.06 * (p.side === 'b' ? r - 1 : 6 - r);
+    v += 0.075 * p.bonus;
+    s += p.side === 'b' ? v : -v;
+  }
+  return s;
+}
+function expectAfter(pos, mv, R, fn) {
+  if (mv.capSq >= 0 && pos.board[mv.from].type !== 'k') {
+    let s = 0;
+    for (const oc of duelOutcomes(pos, mv, R)) s += oc.p * fn(makeMove(pos, mv, oc, R));
+    return s;
+  }
+  return fn(makeMove(pos, mv, null, R));
+}
+function leafValue(pos, R) {
+  if (inCheck(pos.board, 'b') && !legalMoves(pos.board, 'b', pos.ep).length) return -1000;
+  return evalBoard(pos.board, R);
+}
+function aiPick() {
+  const s = state, lv = LEVELS[s.foe.level], R = s.R, pos = curPos();
+  const late = s.ply >= tune.ai_ramp_ply;
+  const noise = lv.noise() * (late ? tune.ai_late_noise_factor : 1);
+  const scored = s.legal.map(mv => {
+    const v = expectAfter(pos, mv, R, p1 => {
+      const wl = legalMoves(p1.board, 'w', p1.ep);
+      if (!wl.length) return inCheck(p1.board, 'w') ? 1000 : 0;
+      if (lv.depth === 1) return evalBoard(p1.board, R) + (inCheck(p1.board, 'w') ? 0.15 : 0);
+      let best = Infinity;
+      for (const wm of wl) {
+        const v2 = expectAfter(p1, wm, R, p2 => leafValue(p2, R));
+        if (v2 < best) best = v2;
+      }
+      return best;
+    });
+    return { mv, v: v + (rng() - 0.5) * 2 * noise };
+  });
+  scored.sort((a, b) => b.v - a.v);
+  if (!late && scored.length > 2 && rng() < lv.blunder()) return scored[1 + Math.floor(rng() * Math.min(3, scored.length - 1))].mv;
+  return scored[0].mv;
+}
+
+// ---- Run and match flow ---------------------------------------------------------------------
+let scene, state, run, matchNo = 0;
+function newRun(counted = true) {
+  run = { n: 1, fx: {}, coins: 0, picksTaken: 0, wins: 0, kills: 0 };
+  if (counted) { meta.runs++; saveMeta(); }
+}
+function playerMods() { return { atk: upLv('atk') * tune.up_atk, def: upLv('def') * tune.up_def, hp: upLv('hp') * tune.up_hp, hpMul: 1 }; }
+function startMatch(firstOfRun) {
+  seed = (Number(params.get('seed')) || CONFIG.seed) + matchNo * 7919; matchNo++;
+  const foe = foeFor(run.n);
+  const R = { fx: { w: run.fx, b: foe.fx }, mods: { w: playerMods(), b: foe.mods } };
+  state = {
+    phase: 'intro', turn: 'w', ply: 0, sel: -1, cursor: 52, hover: -1, score: 0,
+    t: 0, foe, R, board: initialBoard(R), ep: -1, saves: { w: run.fx.segunda || 0, b: foe.fx.segunda || 0 },
+    legal: [], anim: null, aiTimer: 0, log: [], fx: [], sparks: [], shake: 0,
+    lastMove: null, check: false, result: null, overT: 0, lost: { w: [], b: [] }, stats: { duels: 0, crits: 0, fails: 0 },
+    showThreats: false, picks: [], pick: null, killsW: 0, killPicks: 0, rerolls: upLv('reroll'), bled: { w: 0, b: 0 }, run,
+  };
+  if (firstOfRun) for (let i = 0; i < 1 + upLv('start'); i++) state.picks.push('start');
+  addLog(`${foe.boss ? 'CHEFE' : 'Oponente'}: ${foe.name}. Você joga com as brancas.`, 'sys');
+}
+const curPos = () => ({ board: state.board, ep: state.ep, saves: state.saves });
+function addLog(t, kind) { state.log.push({ t, kind }); if (state.log.length > 40) state.log.shift(); }
+/** After a move, a poison tick or a pick: open a pending pick, or let the side to move play. */
+function proceed() {
+  const s = state;
+  if (s.result) return;
+  if (s.picks.length) { openPick(s.picks.shift()); return; }
+  s.legal = legalMoves(s.board, s.turn, s.ep); s.check = inCheck(s.board, s.turn); s.sel = -1;
+  if (!s.legal.length) { endGame(s.check ? opp(s.turn) : null, s.check ? 'Xeque-mate' : 'Afogamento'); return; }
+  if (s.board.every(p => !p || p.type === 'k')) { endGame(null, 'Só restaram os reis'); return; }
+  if (s.ply >= tune.max_plies) { endGame(null, 'Limite de lances'); return; }
+  if (s.check) addLog(s.turn === 'w' ? 'Seu Rei está em xeque!' : 'O Rei inimigo está em xeque!', 'warn');
+  if (s.turn === 'b') { s.phase = 'ai'; s.aiTimer = tune.ai_delay; } else s.phase = 'input';
+}
+function endGame(winner, reason) {
+  const s = state;
+  s.result = { winner, reason }; s.phase = 'over'; s.overT = 0;
+  s.gained = winner === 'w' ? 'Vitória!' : winner === 'b' ? 'Derrota' : 'Empate';
+  addLog(`${s.gained} ${reason}.`, winner === 'w' ? 'w' : 'warn');
+  events.push({ type: 'end', winner, reason });
+  if (winner === 'w') snd.win(); else snd.lose();
+}
+/** Pieces on `before` that are gone from `after`, by id. */
+function removed(before, after) {
+  const ids = new Set(after.filter(Boolean).map(p => p.id));
+  return before.filter(p => p && !ids.has(p.id));
+}
+/** Count losses: white kills earn picks and feed Ressurreição. */
+function handleLosses(gone) {
+  const s = state;
+  for (const g of gone) {
+    s.lost[g.side].push(g);
+    if (g.side !== 'b') continue;
+    s.killsW++; s.score++; run.kills++;
+    if (s.killPicks < tune.kill_pick_cap && s.killsW % tune.kills_per_pick === 0) { s.killPicks++; s.picks.push('kill'); }
+    const rs = run.fx.ressur || 0;
+    if (rs && s.killsW % ressurEvery(rs) === 0) revive('w');
+  }
+}
+function revive(side) {
+  const s = state, list = s.lost[side].filter(p => p.type !== 'k');
+  if (!list.length) return;
+  list.sort((a, b) => tune['value_' + b.type] - tune['value_' + a.type]);
+  const p = list[0], rows = side === 'w' ? [7, 6] : [0, 1];
+  let sq = s.board[p.home] ? -1 : p.home;
+  if (sq < 0) {
+    let best = 99;
+    for (const r of rows) for (let c = 0; c < 8; c++) {
+      const q = r * 8 + c, d = Math.abs(c - (p.home & 7)) + Math.abs(r - (p.home >> 3));
+      if (!s.board[q] && d < best) { best = d; sq = q; }
+    }
+  }
+  if (sq < 0) return;
+  s.lost[side].splice(s.lost[side].indexOf(p), 1);
+  const fen = nfx(s.R, side, 'fenix'), np = { ...p, poison: 0, moved: true };
+  np.hp = fen ? maxHp(np, s.R) : Math.ceil(maxHp(np, s.R) / 2); np.bonus += fen * tune.fx_fenix_atk;
+  const b = s.board.slice(); b[sq] = np; s.board = b;
+  popAt(sq, 0.9, 'RESSURREIÇÃO!', '#ffe27a', 22); burstAt(sq, 24, ['#fff6c8', '#ffe27a', '#ffffff']); snd.revive();
+  addLog(`Ressurreição: seu ${NAMES[np.type]} volta em ${sqName(sq)}.`, 'w');
+}
+/** Start of a side's turn: its poisoned pieces lose HP. */
+function poisonTick(side) {
+  const s = state, b = s.board.slice(), plague = nfx(s.R, opp(side), 'praga');
+  let any = false;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = b[sq]; if (!p || p.side !== side || !(p.poison > 0)) continue;
+    const q = { ...p }, dmg = q.poison; any = true;
+    q.hp -= dmg; s.bled[side] += Math.min(p.hp, dmg);
+    if (q.hp <= 0 && s.saves[side] > 0) { q.hp = 1; s.saves[side]--; popAt(sq, 1.1, 'SEGUNDA CHANCE', '#ffe27a', 16); }
+    if (!plague) q.poison--;
+    popAt(sq, 0.6, `-${dmg}`, '#9cf06a', 22);
+    if (q.hp <= 0) { b[sq] = null; popAt(sq, 0.2, 'VENENO!', '#86e04a', 18); addLog(`${NAMES[p.type]} ${side === 'w' ? 'seu' : 'inimigo'} cai pelo veneno.`, side === 'w' ? 'warn' : 'w'); }
+    else b[sq] = q;
+  }
+  if (!any) return;
+  snd.poison();
+  const gone = removed(s.board, b); s.board = b; handleLosses(gone);
+}
+function commitMove(mv) {
+  const s = state, a = s.board[mv.from];
+  const duel = mv.capSq >= 0 && a.type !== 'k';
+  const oc = duel ? rollDuel(curPos(), mv, s.R) : null;
+  const res = makeMove(curPos(), mv, oc, s.R);
+  const C = oc && oc.counter ? tune.anim_counter : 0;
+  s.anim = {
+    mv, oc, res, duel, t: 0, fired: 0, L: tune.anim_lunge, H: tune.anim_hold, C, R: tune.anim_return,
+    total: duel ? tune.anim_lunge + tune.anim_hold + C + tune.anim_return : tune.anim_move,
+    att: { ...a }, def: mv.capSq >= 0 ? { ...s.board[mv.capSq] } : null,
+  };
+  s.phase = 'anim'; s.sel = -1;
+  if (!duel) snd.move();
+}
+function popNumber(x, y, str, color, size) { state.fx.push({ x, y, str, color, size, t: 0, life: 1.1 }); }
+function popAt(sq, h, str, color, size) { const [x, z] = sqXZ(sq), p = project(x, h, z); popNumber(p.x, p.y, str, color, size); }
+function burst(x, y, n, colors) {
+  for (let i = 0; i < n; i++) {
+    const a = fxRand() * Math.PI * 2, v = 80 + fxRand() * 260;
+    state.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80, t: 0, life: 0.4 + fxRand() * 0.5, c: colors[i % colors.length] });
+  }
+}
+function burstAt(sq, n, colors) { const [x, z] = sqXZ(sq), p = project(x, 0.5, z); burst(p.x, p.y, n, colors); }
+function updateAnim(dt) {
+  const s = state, A = s.anim; A.t += dt;
+  if (A.duel) {
+    if (A.fired < 1 && A.t >= A.L) {
+      A.fired = 1; s.stats.duels++;
+      const [x, z] = sqXZ(A.mv.capSq), pt = project(x, 0.8, z);
+      if (A.oc.crit) { s.stats.crits++; popNumber(pt.x, pt.y - 20, `CRÍTICO! ${A.oc.dmg}`, '#ffcf3a', 30); burst(pt.x, pt.y, 26, ['#fff3b0', '#ffcf3a', '#ff8a2a']); snd.crit(); s.shake = 9; }
+      else { popNumber(pt.x, pt.y - 20, `-${A.oc.dmg}`, '#ffffff', 28); burst(pt.x, pt.y, 8, ['#fff3b0', '#c9bfa8']); s.shake = 4; }
+      snd.hit();
+      if (A.oc.kill) { popNumber(pt.x, pt.y + 14, 'ELIMINADO', '#ff6a5a', 18); snd.kill(); }
+      const ap = animAttacker(A), apt = project(ap.x, 0.8, ap.z);
+      for (const e of A.res.ev) {
+        const at = e.who === 'a' ? apt : e.who === 'd' ? pt : (() => { const [ex, ez] = sqXZ(e.who); return project(ex, 0.8, ez); })();
+        if (e.k === 'poison') { popNumber(at.x + 26, at.y + 6, `+${e.amt} veneno`, '#9cf06a', 16); snd.poison(); }
+        if (e.k === 'pact') popNumber(at.x - 20, at.y - 4, `pacto -${e.amt}`, '#ff4a5e', 17);
+        if (e.k === 'thorns') { popNumber(at.x, at.y + 22, `espinhos -${e.amt}`, '#8ac8ff', 17); burst(at.x, at.y, 6, ['#8ac8ff']); }
+        if (e.k === 'save') popNumber(at.x, at.y - 44, 'SEGUNDA CHANCE', '#ffe27a', 18);
+        if (e.k === 'heal') popNumber(at.x - 24, at.y + 20, `+${e.amt}`, '#6af08a', 18);
+        if (e.k === 'martyr') popNumber(at.x, at.y - 30, 'MÁRTIR', '#ffe27a', 16);
+      }
+    }
+    if (A.fired < 2 && A.oc.counter && A.t >= A.L + A.H) {
+      A.fired = 2;
+      const ap = animAttacker(A), p = project(ap.x, 0.8, ap.z);
+      if (A.oc.counter.crit) { popNumber(p.x, p.y - 20, `REVIDE CRÍTICO! ${A.oc.counter.dmg}`, '#ff9a3a', 24); burst(p.x, p.y, 20, ['#ffcf3a', '#ff8a2a', '#c8283c']); snd.crit(); s.shake = 8; }
+      else { popNumber(p.x, p.y - 20, `revide -${A.oc.counter.dmg}`, '#ffb0a0', 22); burst(p.x, p.y, 6, ['#ffb0a0']); s.shake = 3; }
+      snd.hit();
+      if (!A.res.board[A.mv.from] && !A.res.board[A.mv.to]) { popNumber(p.x, p.y + 14, 'CAIU', '#ff6a5a', 18); snd.kill(); }
+    }
+  }
+  if (A.t >= A.total) finishMove();
+}
+function finishMove() {
+  const s = state, A = s.anim, mv = A.mv, a = A.att;
+  const who = a.side === 'w' ? 'Você' : 'Inimigo';
+  const attackerAlive = A.res.board.some(p => p && p.id === a.id);
+  if (A.duel) {
+    const d = A.def;
+    let line = `${who}: ${NAMES[a.type]} ataca ${NAMES[d.type]} (${A.oc.dmg}${A.oc.crit ? ' crítico' : ''})`;
+    if (A.oc.kill) line += ' e elimina!';
+    else {
+      s.stats.fails++;
+      if (A.oc.counter) line += `, revide ${A.oc.counter.dmg}${A.oc.counter.crit ? ' crítico' : ''}`;
+      if (attackerAlive) line += ': volta para casa.';
+    }
+    if (!attackerAlive) line += A.oc.kill ? ' Mas o atacante também cai!' : ': o atacante cai!';
+    addLog(line, 'duel');
+    events.push({ type: 'duel', kill: A.oc.kill, crit: A.oc.crit });
+  } else {
+    let line = `${who}: ${NAMES[a.type]} ${sqName(mv.from)}-${sqName(mv.to)}`;
+    if (mv.flag === 'K' || mv.flag === 'Q') line = `${who}: roque`;
+    if (mv.capSq >= 0) line += ` captura ${NAMES[A.def.type]}`;
+    addLog(line, a.side);
+  }
+  const np = A.res.board[mv.to];
+  if (a.type === 'p' && np && np.type === 'q' && np.side === a.side) addLog(`${who}: Peão promovido a Dama!`, a.side);
+  const gone = removed(s.board, A.res.board);
+  s.board = A.res.board; s.ep = A.res.ep; s.saves = A.res.saves;
+  s.bled.w += A.res.bled.w; s.bled.b += A.res.bled.b;
+  s.lastMove = { from: mv.from, to: A.duel && !A.oc.kill ? mv.capSq : mv.to };
+  s.anim = null; s.turn = opp(s.turn); s.ply++;
+  handleLosses(gone);
+  poisonTick(s.turn);
+  proceed();
+}
+function animAttacker(A) {
+  const [fx, fz] = sqXZ(A.mv.from);
+  if (!A.duel) {
+    const [tx, tz] = sqXZ(A.mv.to), k = ease(clamp01(A.t / A.total));
+    return { x: lerp(fx, tx, k), z: lerp(fz, tz, k), y: 0.25 * Math.sin(Math.PI * k), a: 1 };
+  }
+  const [tx, tz] = sqXZ(A.mv.capSq), reach = 0.55, t = A.t;
+  let k, a = 1, y = 0;
+  if (t < A.L) { k = ease(t / A.L) * reach; y = 0.35 * Math.sin(Math.PI * t / A.L); }
+  else if (t < A.L + A.H + A.C) {
+    k = reach;
+    if (A.oc.counter && t >= A.L + A.H) k = reach - 0.18 * Math.sin(clamp01((t - A.L - A.H) / A.C) * Math.PI);
+  } else {
+    const u = ease(clamp01((t - A.L - A.H - A.C) / A.R));
+    if (A.oc.kill && A.res.board[A.mv.to]) {
+      const [ex, ez] = sqXZ(A.mv.to);
+      return { x: lerp(lerp(fx, tx, reach), ex, u), z: lerp(lerp(fz, tz, reach), ez, u), y: 0, a: 1 };
+    }
+    k = reach * (1 - u);
+  }
+  const dead = !A.res.board.some(p => p && p.id === A.att.id);
+  if (dead && t >= A.L + A.H) a = 1 - clamp01((t - A.L - A.H) / (A.C + A.R));
+  return { x: lerp(fx, tx, k), z: lerp(fz, tz, k), y, a };
+}
+
+// ---- Picks: 1 of 3 effects, weighted toward the builds you already have ----------------------
+function hasNeed(need) {
+  if (need === 'poison') return POISON_SRC.some(id => run.fx[id]);
+  if (need === 'revive') return !!run.fx.ressur;
+  return true;
+}
+function rollChoices() {
+  const tagCount = {};
+  for (const id in run.fx) tagCount[EFFECT[id].tag] = (tagCount[EFFECT[id].tag] || 0) + run.fx[id];
+  const pool = EFFECTS.filter(e => (run.fx[e.id] || 0) < (e.unique ? 1 : tune.max_stacks) && (!e.needs || hasNeed(e.needs)))
+    .map(e => ({ e, w: (e.rare ? tune.rare_chance : 1) * (1 + tune.synergy_weight * (tagCount[e.tag] || 0)) }));
+  const out = [], k = tune.pick_choices + upLv('choices');
+  while (out.length < k && pool.length) {
+    let total = pool.reduce((a, b) => a + b.w, 0), r = rng() * total, i = 0;
+    for (; i < pool.length - 1; i++) { if (r < pool[i].w) break; r -= pool[i].w; }
+    out.push(pool[i].e.id); pool.splice(i, 1);
+  }
+  return out;
+}
+function openPick(source) {
+  const s = state;
+  s.pick = { source, choices: rollChoices(), cur: 0, t: 0 };
+  if (!s.pick.choices.length) { s.pick = null; proceed(); return; }
+  s.phase = 'pick'; snd.card();
+}
+function takePick(id) {
+  const s = state, had = run.fx[id] || 0;
+  run.fx[id] = had + 1; run.picksTaken++;
+  if (id === 'pele') for (let i = 0; i < 64; i++) { const q = s.board[i]; if (q && q.side === 'w') s.board[i] = { ...q, hp: q.hp + tune.fx_pele_hp }; }
+  if (id === 'segunda') s.saves.w++;
+  addLog(`Efeito: ${EFFECT[id].name}${had ? ` (nível ${had + 1})` : ''}.`, 'pick');
+  events.push({ type: 'pick', id });
+  snd.pick(); s.pick = null;
+}
+function pickLayout(k) {
+  const cw = k > 3 ? 236 : 290, gap = 26, x0 = (W - (k * cw + (k - 1) * gap)) / 2;
+  return { cards: Array.from({ length: k }, (_, i) => ({ x: x0 + i * (cw + gap), y: 196, w: cw, h: 360 })), reroll: { x: W / 2 - 120, y: 590, w: 240, h: 46 } };
+}
+/** Returns true when a pick was made this step. */
+function updatePick(dt) {
+  const s = state, P = s.pick; P.t += dt;
+  const L = pickLayout(P.choices.length);
+  let chosen = -1;
+  for (let i = 0; i < P.choices.length; i++) if (pressed('Digit' + (i + 1))) chosen = i;
+  if (pressed('ArrowRight')) P.cur = Math.min(P.choices.length - 1, P.cur + 1);
+  if (pressed('ArrowLeft')) P.cur = Math.max(0, P.cur - 1);
+  if (pressed('Space') || pressed('Enter')) chosen = P.cur;
+  if (mouse.moved) { L.cards.forEach((r, i) => { if (inR(mouse, r)) P.cur = i; }); }
+  for (const cl of mouse.clicks) if (!cl.up) L.cards.forEach((r, i) => { if (inR(cl, r)) chosen = i; });
+  if ((pressed('KeyR') || clickedIn(L.reroll)) && s.rerolls > 0) { s.rerolls--; P.choices = rollChoices(); snd.card(); return false; }
+  if (chosen >= 0 && P.t > 0.15) { takePick(P.choices[chosen]); return true; }
+  return false;
+}
+
+// ---- Play input -------------------------------------------------------------------------
+function movesFrom(sq) { return state.legal.filter(m => m.from === sq); }
+function actOn(sq) {
+  const s = state;
+  if (s.phase !== 'input' || sq < 0) return;
+  if (s.sel >= 0) {
+    const mv = movesFrom(s.sel).find(m => m.to === sq);
+    if (mv) { commitMove(mv); return; }
+  }
+  const p = s.board[sq];
+  if (p && p.side === 'w' && movesFrom(sq).length) { s.sel = sq; snd.select(); }
+  else s.sel = -1;
+}
+function updateFx(dt) {
+  const s = state;
+  for (const f of s.fx) { f.t += dt; f.y -= 34 * dt; }
+  s.fx = s.fx.filter(f => f.t < f.life);
+  for (const p of s.sparks) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 520 * dt; }
+  s.sparks = s.sparks.filter(p => p.t < p.life);
+  s.shake = Math.max(0, s.shake - 30 * dt);
+}
+const INTRO_BTN = { x: W / 2 - 120, y: 520, w: 240, h: 50 };
+function updatePlay(dt) {
+  const s = state;
+  s.t += dt;
+  updateFx(dt);
+  if (s.phase === 'intro') {
+    if (pressed('Enter') || pressed('Space') || mouse.clicks.some(c => !c.up)) { s.phase = 'input'; proceed(); }
+    return;
+  }
+  if (s.phase === 'pick') { if (updatePick(dt)) proceed(); return; }
+  if (pressed('KeyT')) s.showThreats = !s.showThreats;
+  if (mouse.moved) { const sq = squareAt(mouse.x, mouse.y); s.hover = sq; if (sq >= 0) s.cursor = sq; mouse.moved = false; }
+  const r = s.cursor >> 3, c = s.cursor & 7;
+  if (pressed('ArrowUp')) s.cursor = Math.max(0, r - 1) * 8 + c;
+  if (pressed('ArrowDown')) s.cursor = Math.min(7, r + 1) * 8 + c;
+  if (pressed('ArrowLeft')) s.cursor = r * 8 + Math.max(0, c - 1);
+  if (pressed('ArrowRight')) s.cursor = r * 8 + Math.min(7, c + 1);
+  if (pressed('Space') || pressed('Enter')) actOn(s.cursor);
+  for (const cl of mouse.clicks) {
+    const sq = squareAt(cl.x, cl.y);
+    if (!cl.up) actOn(sq);
+    else if (s.phase === 'input' && s.sel >= 0 && sq >= 0 && sq !== s.sel && movesFrom(s.sel).some(m => m.to === sq)) actOn(sq); // a drag
+  }
+  if (s.phase === 'anim') updateAnim(dt);
+  else if (s.phase === 'ai') { s.aiTimer -= dt; if (s.aiTimer <= 0) commitMove(aiPick()); }
+  else if (s.phase === 'over') { s.overT += dt; if (s.overT >= tune.end_delay) afterMatch(); }
+}
+function afterMatch() {
+  const s = state, w = s.result.winner;
+  if (w === 'w') {
+    const f = s.foe, kept = s.board.filter(p => p && p.side === 'w' && p.type !== 'k').length;
+    const parts = [['Vitória', tune.coin_win_base], [`Andar ${f.ante}`, tune.coin_per_ante * f.ante]];
+    if (f.boss) parts.push(['Chefe derrotado', tune.coin_boss_bonus]);
+    if (kept) parts.push([`${kept} peças de pé`, kept * tune.coin_per_kept]);
+    if (run.fx.ouro) parts.push(['Ouro Rubro', Math.floor(s.bled.w * run.fx.ouro * tune.fx_ouro_per_hp)]);
+    let total = parts.reduce((a, p) => a + p[1], 0);
+    const greed = Math.round(total * upLv('greed') * tune.up_greed);
+    if (greed) { parts.push(['Ganância', greed]); total += greed; }
+    meta.coins += total; run.coins += total; run.wins++;
+    meta.best = Math.max(meta.best, run.wins); saveMeta();
+    s.reward = { parts, total, t: 0 };
+    s.pick = { source: 'win', choices: rollChoices(), cur: 0, t: 0 };
+    snd.coin(); scene = 'reward';
+  } else if (w === 'b') { meta.best = Math.max(meta.best, run.wins); saveMeta(); s.overT = 0; scene = 'gameover'; }
+  else { addLog('Empate: a luta recomeça.', 'sys'); startMatch(false); state.phase = 'intro'; }
+}
+
+// ---- 3D: board, pieces, light ------------------------------------------------------------------
+const world = new THREE.Scene();
+world.background = new THREE.Color(0x0d0b11);
+world.fog = new THREE.Fog(0x0d0b11, 42, 90);
+const cam = new THREE.OrthographicCamera(-10, 10, 6, -6, 0.1, 200);
+let camYaw = 0, camYawTarget = 0, camShake = 0; // yaw 0: behind your pieces
+world.add(new THREE.HemisphereLight(0x8a7ab0, 0x1a1210, 0.9));
+const sun = new THREE.DirectionalLight(0xffd6a0, 1.6);
+sun.position.set(-6, 12, 5); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 30 });
+world.add(sun);
+const fill = new THREE.DirectionalLight(0x6a8acf, 0.45); fill.position.set(6, 6, -6); world.add(fill);
+// stone board
+const tileGeo = new THREE.BoxGeometry(1, 0.3, 1);
+const tiles = new THREE.InstancedMesh(tileGeo, new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.02 }), 64);
+tiles.receiveShadow = true;
+{
+  let ts = 1234; const fr = () => { ts = (ts * 1103515245 + 12345) & 0x7fffffff; return ts / 0x7fffffff; };
+  const m = new THREE.Matrix4(), col = new THREE.Color();
+  for (let sq = 0; sq < 64; sq++) {
+    const [x, z] = sqXZ(sq), light = ((sq >> 3) + (sq & 7)) % 2 === 0, n = (fr() - 0.5) * 0.06;
+    m.makeTranslation(x, -0.15 - fr() * 0.02, z); tiles.setMatrixAt(sq, m);
+    col.setRGB((light ? 0.79 : 0.42) + n, (light ? 0.74 : 0.38) + n, (light ? 0.64 : 0.34) + n); tiles.setColorAt(sq, col);
+  }
+}
+world.add(tiles);
+const frameMesh = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.5, 9.4), new THREE.MeshStandardMaterial({ color: 0x2b2330, roughness: 0.9 }));
+frameMesh.position.y = -0.36; frameMesh.receiveShadow = true; world.add(frameMesh);
+const trim = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.3, 8.5), new THREE.MeshStandardMaterial({ color: 0xb8862e, roughness: 0.4, metalness: 0.7 }));
+trim.position.y = -0.2; world.add(trim);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: 0x16121c, roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.position.y = -0.62; ground.receiveShadow = true; world.add(ground);
+// torches at the four corners
+const torches = [];
+for (const [x, z] of [[-4.95, -5.3], [4.95, -5.3]]) {
+  const g = new THREE.Group(); g.position.set(x, -0.6, z);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 1.6, 8), new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.9 }));
+  pole.position.y = 0.8; g.add(pole);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.12, 0.22, 8), new THREE.MeshStandardMaterial({ color: 0x8a6a3a, metalness: 0.6, roughness: 0.4 }));
+  cup.position.y = 1.65; g.add(cup);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.5, 8), new THREE.MeshBasicMaterial({ color: 0xffa43a }));
+  flame.position.y = 1.98; g.add(flame);
+  const core = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.3, 6), new THREE.MeshBasicMaterial({ color: 0xfff1a8 }));
+  core.position.y = 1.92; g.add(core);
+  const light = new THREE.PointLight(0xff9a40, 6, 9, 1.6); light.position.y = 2.1; g.add(light);
+  world.add(g); torches.push({ flame, light, x, z });
+}
+// square overlays (moves, threats, selection)
+const overlays = [];
+const ovGeo = new THREE.PlaneGeometry(0.92, 0.92); ovGeo.rotateX(-Math.PI / 2);
+for (let sq = 0; sq < 64; sq++) {
+  const m = new THREE.Mesh(ovGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  const [x, z] = sqXZ(sq); m.position.set(x, 0.012, z); m.visible = false; m.renderOrder = 1; world.add(m); overlays.push(m);
+}
+const ringGeo = new THREE.RingGeometry(0.3, 0.4, 24); ringGeo.rotateX(-Math.PI / 2);
+const dots = [];
+for (let sq = 0; sq < 64; sq++) {
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x5fd4e6, transparent: true, opacity: 0.9, depthWrite: false }));
+  const [x, z] = sqXZ(sq); m.position.set(x, 0.02, z); m.visible = false; m.renderOrder = 2; world.add(m); dots.push(m);
+}
+function setOverlay(sq, color, op) { const m = overlays[sq]; m.visible = true; m.material.color.set(color); m.material.opacity = Math.max(m.material.opacity, op); }
+
+// piece models: lathe-turned bodies plus a few parts; body and accent materials per skin
+const lathe = pts => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 20);
+const GEO = {};
+function pieceParts(type) {
+  if (GEO[type]) return GEO[type];
+  const P = [];
+  const add = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => P.push({ geo, mat, pos: [x, y, z], rot: [rx, ry, rz] });
+  const collar = new THREE.TorusGeometry(0.29, 0.035, 8, 24); collar.rotateX(Math.PI / 2);
+  if (type === 'p') {
+    add(lathe([[0, 0], [0.34, 0], [0.35, 0.06], [0.3, 0.1], [0.26, 0.13], [0.18, 0.18], [0.12, 0.34], [0.11, 0.42], [0.19, 0.45], [0.2, 0.48], [0.09, 0.51], [0, 0.51]]), 'body');
+    add(new THREE.SphereGeometry(0.15, 16, 12), 'body', 0, 0.62);
+  } else if (type === 'r') {
+    add(lathe([[0, 0], [0.38, 0], [0.39, 0.07], [0.32, 0.12], [0.28, 0.16], [0.24, 0.3], [0.23, 0.6], [0.31, 0.64], [0.31, 0.78], [0, 0.78]]), 'body');
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; add(new THREE.BoxGeometry(0.13, 0.14, 0.13), 'body', Math.cos(a) * 0.22, 0.85, Math.sin(a) * 0.22, 0, -a, 0); }
+    add(new THREE.BoxGeometry(0.5, 0.04, 0.04), 'accent', 0, 0.45, 0.235); add(new THREE.BoxGeometry(0.04, 0.04, 0.5), 'accent', 0.235, 0.45, 0);
+  } else if (type === 'b') {
+    add(lathe([[0, 0], [0.36, 0], [0.37, 0.07], [0.3, 0.11], [0.25, 0.15], [0.17, 0.22], [0.12, 0.46], [0.2, 0.52], [0.2, 0.55], [0, 0.55]]), 'body');
+    const mitre = new THREE.SphereGeometry(0.19, 16, 14); mitre.scale(1, 1.45, 1); add(mitre, 'body', 0, 0.8);
+    add(new THREE.BoxGeometry(0.05, 0.2, 0.4), 'accent', 0, 0.86, 0, 0.6, 0, 0);
+    add(new THREE.SphereGeometry(0.065, 10, 8), 'accent', 0, 1.1);
+  } else if (type === 'q') {
+    add(lathe([[0, 0], [0.38, 0], [0.39, 0.07], [0.32, 0.12], [0.27, 0.16], [0.18, 0.24], [0.13, 0.62], [0.2, 0.68], [0.2, 0.71], [0.15, 0.74], [0.27, 0.92], [0, 0.92]]), 'body');
+    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; add(new THREE.SphereGeometry(0.055, 8, 6), 'accent', Math.cos(a) * 0.24, 0.95, Math.sin(a) * 0.24); }
+    add(new THREE.SphereGeometry(0.1, 12, 10), 'accent', 0, 1.04);
+  } else if (type === 'k') {
+    add(lathe([[0, 0], [0.39, 0], [0.4, 0.07], [0.33, 0.12], [0.28, 0.16], [0.19, 0.25], [0.14, 0.7], [0.22, 0.76], [0.22, 0.79], [0.16, 0.82], [0.25, 1.0], [0.08, 1.06], [0, 1.06]]), 'body');
+    add(new THREE.BoxGeometry(0.09, 0.32, 0.09), 'accent', 0, 1.2);
+    add(new THREE.BoxGeometry(0.26, 0.09, 0.09), 'accent', 0, 1.24);
+  } else if (type === 'n') {
+    add(lathe([[0, 0], [0.37, 0], [0.38, 0.07], [0.32, 0.12], [0.28, 0.16], [0.27, 0.24], [0, 0.24]]), 'body');
+    add(new THREE.BoxGeometry(0.32, 0.52, 0.3), 'body', 0, 0.46, 0.04, -0.28, 0, 0);
+    add(new THREE.BoxGeometry(0.27, 0.24, 0.5), 'body', 0, 0.74, -0.1, 0.25, 0, 0);
+    add(new THREE.BoxGeometry(0.06, 0.5, 0.12), 'accent', 0, 0.62, 0.18, -0.35, 0, 0);
+    add(new THREE.ConeGeometry(0.05, 0.14, 6), 'body', 0.08, 0.9, 0.04);
+    add(new THREE.ConeGeometry(0.05, 0.14, 6), 'body', -0.08, 0.9, 0.04);
+    add(new THREE.BoxGeometry(0.29, 0.05, 0.05), 'accent', 0, 0.78, -0.2);
+  }
+  add(collar, 'accent', 0, 0.1);
+  return (GEO[type] = P);
+}
+function makeMats(side, skinId, boss) {
+  if (side === 'b') return {
+    body: new THREE.MeshStandardMaterial({ color: 0x2c2434, roughness: 0.3, metalness: 0.35, transparent: true }),
+    accent: new THREE.MeshStandardMaterial({ color: 0xc8283c, roughness: 0.35, metalness: 0.5, emissive: boss ? 0x9a0a1e : 0x2a0008, emissiveIntensity: boss ? 1 : 0.5, transparent: true }),
+  };
+  const k = SKINS.find(s => s.id === skinId) || SKINS[0];
+  return {
+    body: new THREE.MeshStandardMaterial({ color: k.body, roughness: k.rough, metalness: k.metal, emissive: k.emissive || 0, transparent: true, opacity: k.opacity || 1 }),
+    accent: new THREE.MeshStandardMaterial({ color: k.accent, roughness: 0.3, metalness: 0.75, transparent: true }),
+  };
+}
+function buildPiece(type, side, skinId, boss) {
+  const g = new THREE.Group(), mats = makeMats(side, skinId, boss);
+  for (const part of pieceParts(type)) {
+    const m = new THREE.Mesh(part.geo, mats[part.mat]);
+    m.position.set(...part.pos); m.rotation.set(...part.rot); m.castShadow = true; g.add(m);
+  }
+  g.userData = { mats, baseOp: { body: mats.body.opacity, accent: 1 } };
+  return g;
+}
+const live = new Map(); // view key -> {group, key}
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _axis = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+/** Show exactly these piece views: {key, type, side, skin, boss, x, z, y, a, tilt, dir}. */
+function sync3D(views) {
+  const used = new Set();
+  for (const v of views) {
+    const look = `${v.type}${v.side}${v.skin}${v.boss ? 1 : 0}`;
+    let e = live.get(v.key);
+    if (e && e.look !== look) { world.remove(e.group); e = null; }
+    if (!e) { e = { group: buildPiece(v.type, v.side, v.skin, v.boss), look }; world.add(e.group); live.set(v.key, e); }
+    used.add(v.key);
+    const g = e.group;
+    g.position.set(v.x, v.y || 0, v.z);
+    _q.setFromAxisAngle(_up, v.side === 'w' ? 0 : Math.PI);
+    if (v.tilt) { _axis.set(v.dir[1], 0, -v.dir[0]).normalize(); _q2.setFromAxisAngle(_axis, v.tilt); _q.premultiply(_q2); }
+    g.quaternion.copy(_q);
+    const u = g.userData; u.mats.body.opacity = u.baseOp.body * (v.a ?? 1); u.mats.accent.opacity = v.a ?? 1;
+    g.visible = (v.a ?? 1) > 0.01;
+  }
+  for (const [k, e] of live) if (!used.has(k)) { world.remove(e.group); live.delete(k); }
+}
+const _v = new THREE.Vector3();
+function project(x, y, z) { _v.set(x, y, z).project(cam); return { x: (_v.x + 1) / 2 * W, y: (1 - _v.y) / 2 * H }; }
+/** The board square under a screen point: the inverse of project() on the ground plane. */
+function squareAt(x, y) {
+  if (x < 0 || y < 0) return -1;
+  updateCamera();
+  const o = project(0, 0, 0), ex = project(1, 0, 0), ez = project(0, 0, 1);
+  const ax = ex.x - o.x, ay = ex.y - o.y, bx = ez.x - o.x, by = ez.y - o.y, det = ax * by - bx * ay;
+  if (Math.abs(det) < 1e-6) return -1;
+  const dx = x - o.x, dy = y - o.y, wx = (dx * by - bx * dy) / det, wz = (ax * dy - dx * ay) / det;
+  const c = Math.floor(wx + 4), r = Math.floor(wz + 4);
+  return c < 0 || c > 7 || r < 0 || r > 7 ? -1 : r * 8 + c;
+}
+let camZoomK = 1, camLook = [0, 0.3, 0];
+function updateCamera() {
+  const zoom = tune.cam_zoom * camZoomK, pitch = tune.cam_pitch * Math.PI / 180, d = 30;
+  cam.left = -W / 2 / zoom; cam.right = W / 2 / zoom; cam.top = H / 2 / zoom; cam.bottom = -H / 2 / zoom;
+  const sh = camShake && state ? Math.sin(state.t * 70) * camShake * 0.004 : 0;
+  cam.position.set(camLook[0] + Math.sin(camYaw) * Math.cos(pitch) * d + sh, camLook[1] + Math.sin(pitch) * d, camLook[2] + Math.cos(camYaw) * Math.cos(pitch) * d + sh);
+  cam.lookAt(camLook[0] + sh, camLook[1], camLook[2] + sh);
+  cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+}
+let titleT = 0;
+/** The camera each scene wants, set on the step so a click and the picture agree. */
+function stepCamera(dt) {
+  camShake = scene === 'play' && state ? state.shake : 0;
+  if (scene === 'title') { titleT += dt; camYaw = camYawTarget = Math.sin(titleT * 0.15) * 0.5; camZoomK = 0.85; return; }
+  if (scene === 'hub') { camYaw = camYawTarget = 0; camZoomK = 0.6; return; }
+  if (scene === 'figures') { camYaw = camYawTarget = 0; camZoomK = 1; return; }
+  camZoomK = 1;
+  if (pressed('KeyQ')) camYawTarget -= Math.PI / 2;
+  if (pressed('KeyE')) camYawTarget += Math.PI / 2;
+  const k = 1 - Math.exp(-dt * 4 / Math.max(0.05, tune.cam_turn));
+  camYaw += (camYawTarget - camYaw) * k;
+}
+function animateTorches(t) {
+  torches.forEach((tc, i) => {
+    const f = 1 + Math.sin(t * 13 + i) * 0.08 + Math.sin(t * 7.3 + i * 2) * 0.06;
+    tc.flame.scale.set(1, f, 1); tc.light.intensity = 6 * f;
+  });
+}
+const skinOf = side => (side === 'w' ? (hub.preview || meta.skin) : 'obs');
+function boardViews(board) {
+  const out = [];
+  board.forEach((p, sq) => { if (!p) return; const [x, z] = sqXZ(sq); out.push({ key: p.id, type: p.type, side: p.side, skin: skinOf(p.side), x, z, hp: p.hp, p }); });
+  return out;
+}
+function playViews() {
+  const s = state, A = s.anim, out = [], boss = s.foe.boss;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = s.board[sq]; if (!p) continue;
+    if (A && sq === A.mv.from) continue;
+    let [x, z] = sqXZ(sq), y = 0, a = 1, tilt = 0, dir = [0, 1], hp = p.hp;
+    if (A && A.duel && sq === A.mv.capSq) {
+      const after = A.res.board[sq];
+      if (A.fired >= 1) hp = A.oc.kill ? 0 : after && after.id === p.id ? after.hp : 0;
+      const [fx, fz] = sqXZ(A.mv.from), n = Math.hypot(x - fx, z - fz) || 1; dir = [(x - fx) / n, (z - fz) / n];
+      if (A.oc.kill && A.t >= A.L) {
+        const u = clamp01((A.t - A.L) / A.H);
+        x += dir[0] * 0.5 * u; z += dir[1] * 0.5 * u; y = 0.35 * Math.sin(u * Math.PI); a = 1 - u; tilt = u * 1.4;
+      } else if (A.oc.counter && A.t >= A.L + A.H) {
+        const u = Math.sin(clamp01((A.t - A.L - A.H) / A.C) * Math.PI);
+        x -= dir[0] * 0.25 * u; z -= dir[1] * 0.25 * u; y = 0.15 * u;
+      } else if (A.t >= A.L) tilt = 0.25 * (1 - clamp01((A.t - A.L) / 0.2));
+    }
+    if (s.phase === 'over' && s.result && s.result.winner && p.type === 'k' && p.side === opp(s.result.winner)) { tilt = ease(clamp01(s.overT / 0.6)) * Math.PI / 2; dir = [0.7, 0.7]; }
+    out.push({ key: p.id, type: p.type, side: p.side, skin: skinOf(p.side), boss: boss && p.side === 'b', x, z, y, a, tilt, dir, hp, p });
+  }
+  if (A) {
+    const pos = animAttacker(A), p = A.att, after = A.res.board.find(q => q && q.id === p.id);
+    let hp = p.hp;
+    if (A.duel && A.fired >= 1 && after) hp = Math.min(hp, after.hp + (A.oc.counter && A.fired < 2 ? A.oc.counter.dmg : 0));
+    if (A.duel && A.fired >= 2) hp = after ? after.hp : 0;
+    out.push({ key: p.id, type: p.type, side: p.side, skin: skinOf(p.side), boss: boss && p.side === 'b', x: pos.x, z: pos.z, y: pos.y, a: pos.a, hp, p });
+  }
+  return out;
+}
+
+// ---- HUD drawing ----------------------------------------------------------------------------
+function hpBar(x, y, w, hp, max) {
+  const f = clamp01(hp / max);
+  ctx.fillStyle = '#120c08'; ctx.fillRect(x - 2, y - 2, w + 4, 10);
+  ctx.fillStyle = '#3a2a22'; ctx.fillRect(x, y, w, 6);
+  ctx.fillStyle = f > 0.6 ? '#5fd46a' : f > 0.3 ? '#f2c94c' : '#e2483c';
+  ctx.fillRect(x, y, Math.round(w * f), 6);
+  ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(x, y, Math.round(w * f), 2);
+}
+/** A small drawn emblem for each build: sword, flask, shield, ankh, blood drop. */
+function emblem(tag, x, y, s) {
+  const c = TAGS[tag].color;
+  ctx.save(); ctx.translate(x, y); ctx.scale(s / 32, s / 32); if (tag === 'dano') ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = '#120c08'; ctx.strokeStyle = '#120c08'; ctx.lineWidth = 4; ctx.lineJoin = 'round';
+  const shape = () => {
+    ctx.beginPath();
+    if (tag === 'dano') { ctx.moveTo(0, -18); ctx.lineTo(4, -13); ctx.lineTo(4, 5); ctx.lineTo(-4, 5); ctx.lineTo(-4, -13); ctx.closePath(); ctx.rect(-10, 5, 20, 4); ctx.rect(-2, 9, 4, 6); ctx.rect(-4, 15, 8, 4); }
+    else if (tag === 'veneno') { ctx.rect(-4, -15, 8, 9); ctx.moveTo(-4, -7); ctx.lineTo(-12, 9); ctx.quadraticCurveTo(0, 18, 12, 9); ctx.lineTo(4, -7); ctx.closePath(); }
+    else if (tag === 'defesa') { ctx.moveTo(-12, -13); ctx.lineTo(12, -13); ctx.lineTo(12, 0); ctx.quadraticCurveTo(10, 11, 0, 16); ctx.quadraticCurveTo(-10, 11, -12, 0); ctx.closePath(); }
+    else if (tag === 'reviver') { ctx.ellipse(0, -8, 6, 8, 0, 0, Math.PI * 2); ctx.rect(-11, 0, 22, 5); ctx.rect(-3, 0, 6, 16); }
+    else { ctx.moveTo(0, -15); ctx.quadraticCurveTo(12, 2, 10, 7); ctx.arc(0, 6, 10, 0.1, Math.PI - 0.1); ctx.quadraticCurveTo(-12, 2, 0, -15); }
+  };
+  shape(); ctx.stroke(); ctx.fillStyle = c; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  if (tag === 'veneno') { ctx.fillRect(-6, 4, 12, 3); }
+  if (tag === 'defesa') { ctx.fillRect(-2, -10, 4, 22); }
+  if (tag === 'sangue') { ctx.fillRect(-5, 0, 3, 6); }
+  if (tag === 'reviver') { ctx.fillStyle = '#120c08'; ctx.beginPath(); ctx.ellipse(0, -8, 2.5, 4.5, 0, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+function coinGlyph(x, y, r) {
+  ctx.fillStyle = '#120c08'; ctx.fillRect(x - r - 2, y - r + 1, 2 * r + 4, 2 * r - 2); ctx.fillRect(x - r + 1, y - r - 2, 2 * r - 2, 2 * r + 4);
+  ctx.fillStyle = '#e0b040'; ctx.fillRect(x - r, y - r + 2, 2 * r, 2 * r - 4); ctx.fillRect(x - r + 2, y - r, 2 * r - 4, 2 * r);
+  ctx.fillStyle = '#fff0a8'; ctx.fillRect(x - r + 3, y - r + 3, 3, r);
+  ctx.fillStyle = '#9a6a1a'; ctx.fillRect(x - 1, y - r + 4, 3, 2 * r - 8);
+}
+function panel(x, y, w, h, title) {
+  ctx.fillStyle = 'rgba(10,8,13,0.92)'; ctx.fillRect(x - 4, y - 4, w + 8, h + 8);
+  ctx.fillStyle = '#4a3b2c'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = 'rgba(29,23,34,0.96)'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#b8862e'; for (const [cx, cy] of [[x - 4, y - 4], [x + w - 4, y - 4], [x - 4, y + h - 4], [x + w - 4, y + h - 4]]) ctx.fillRect(cx, cy, 8, 8);
+  if (title) { text(title, x + 14, y + 18, 14, '#c9a35a', 'left', 'bold'); ctx.fillStyle = '#3a2f26'; ctx.fillRect(x + 12, y + 32, w - 24, 2); }
+}
+function button(r, label, on, accent = '#b8862e', size = 17) {
+  ctx.fillStyle = '#0a080d'; ctx.fillRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
+  ctx.fillStyle = on ? accent : '#3a2f26'; ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.fillStyle = on ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.06)'; ctx.fillRect(r.x, r.y, r.w, 4);
+  text(label, r.x + r.w / 2, r.y + r.h / 2 + 1, size, on ? '#1a1208' : '#e6d8bc', 'center', 'bold');
+}
+function statLine(x, y, label, val, color = '#f2e6c8') {
+  text(label, x, y, 15, '#b8ab94', 'left'); text(val, x + 256, y, 15, color, 'right', 'bold');
+}
+function drawPieceHud(views) {
+  for (const v of views) {
+    if ((v.a ?? 1) < 0.3 || v.tilt > 0.5 || !v.p) continue;
+    const hov = state.cursor >= 0 && state.board[state.cursor] === v.p;
+    if (!hov && v.hp >= maxHp(v.p, state.R) && !(v.p.poison > 0) && !(v.p.bonus > 0) && v.p.type !== 'k') continue;
+    const top = project(v.x, (v.y || 0) + HEIGHT[v.type] + 0.18, v.z);
+    if (v.type !== 'k') hpBar(top.x - 22, top.y - 3, 44, v.hp, maxHp(v.p, state.R));
+    let ix = top.x + 28;
+    if (v.p.poison > 0) { ctx.fillStyle = '#120c08'; ctx.fillRect(ix - 9, top.y - 8, 20, 16); ctx.fillStyle = '#4a8a2a'; ctx.fillRect(ix - 7, top.y - 6, 16, 12); text(String(v.p.poison), ix + 1, top.y + 1, 11, '#e8ffd0', 'center', 'bold'); ix += 22; }
+    if (v.p.bonus > 0) { ctx.fillStyle = '#ffcf3a'; ctx.fillRect(top.x - 34, top.y - 5, 8, 3); ctx.fillRect(top.x - 32, top.y - 2, 4, 2); text('+' + v.p.bonus, top.x - 30, top.y - 13, 11, '#ffcf3a', 'center', 'bold'); }
+  }
+}
+function drawBoardLabels() {
+  for (let i = 0; i < 8; i++) {
+    const f = project(i - 3.5, -0.2, 4.5), r = project(-4.5, -0.2, i - 3.5);
+    text('abcdefgh'[i], f.x, f.y, 13, '#d8ccb4', 'center', 'bold');
+    text(String(8 - i), r.x, r.y, 13, '#d8ccb4', 'center', 'bold');
+  }
+}
+function previewFor(sq) { // the hovered capture of the selected piece, if any
+  const s = state;
+  if (s.phase !== 'input' || s.sel < 0) return null;
+  const mv = movesFrom(s.sel).find(m => m.to === sq && m.capSq >= 0);
+  if (!mv) return null;
+  const a = s.board[mv.from];
+  if (a.type === 'k') return { mv, king: true };
+  const pos = curPos(), P = duelPlan(s.board, mv.from, mv.capSq, s.R);
+  let pk = 0, pd = 0;
+  for (const oc of duelOutcomes(pos, mv, s.R)) {
+    if (oc.kill) pk += oc.p;
+    if (!makeMove(pos, mv, oc, s.R).board.some(q => q && q.id === a.id)) pd += oc.p;
+  }
+  return { mv, P, pk, pd };
+}
+function setPlayOverlays() {
+  const s = state;
+  for (const m of overlays) { m.visible = false; m.material.opacity = 0; }
+  for (const d of dots) d.visible = false;
+  if (s.lastMove) for (const q of [s.lastMove.from, s.lastMove.to]) setOverlay(q, 0xf0c450, 0.3);
+  if (s.check && s.phase !== 'over') setOverlay(kingSq(s.board, s.turn), 0xff3a32, 0.7);
+  if (s.showThreats) for (let q = 0; q < 64; q++) { const p = s.board[q]; if (p && p.side === 'w' && attacked(s.board, q, 'b')) setOverlay(q, 0xe2483c, 0.35); }
+  if (s.sel >= 0) {
+    setOverlay(s.sel, 0xffd34a, 0.6);
+    for (const m of movesFrom(s.sel)) { if (m.capSq >= 0) setOverlay(m.to, 0xff2a2a, 0.55); else dots[m.to].visible = true; }
+  }
+  if ((s.phase === 'input' || s.phase === 'ai') && s.cursor >= 0) setOverlay(s.cursor, 0xa0e6ff, 0.28);
+}
+function drawPlayHud(views) {
+  const s = state;
+  const sh = s.shake ? Math.sin(s.t * 70) * s.shake : 0;
+  ctx.save(); ctx.translate(sh, sh * 0.5);
+  drawBoardLabels();
+  drawPieceHud(views);
+  const pv = previewFor(s.cursor);
+  if (pv && !pv.king) {
+    const [x, z] = sqXZ(pv.mv.to), pt = project(x, HEIGHT[s.board[pv.mv.to].type] + 0.6, z), str = `${pct(pv.pk)} elimina`;
+    ctx.font = `bold 15px ${FONT}`; const w = ctx.measureText(str).width + 16;
+    ctx.fillStyle = 'rgba(18,12,10,0.92)'; ctx.fillRect(pt.x - w / 2, pt.y - 12, w, 24);
+    ctx.fillStyle = '#e2483c'; ctx.fillRect(pt.x - w / 2, pt.y + 10, w, 2);
+    text(str, pt.x, pt.y, 15, '#ffe0a0', 'center', 'bold');
+  }
+  for (const p of s.sparks) { ctx.globalAlpha = 1 - p.t / p.life; ctx.fillStyle = p.c; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); }
+  ctx.globalAlpha = 1;
+  for (const f of s.fx) { ctx.globalAlpha = 1 - clamp01((f.t - f.life * 0.6) / (f.life * 0.4)); const pop = 1 + 0.4 * Math.max(0, 1 - f.t * 8); textO(f.str, f.x, f.y, Math.round(f.size * pop), f.color); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  drawLeft(); drawRight();
+}
+function drawLeft() {
+  const s = state, x = 16, w = 288, f = s.foe;
+  panel(x, 16, w, 176, 'JORNADA');
+  text(`Andar ${f.ante}`, x + 14, 66, 22, '#e0b040', 'left', 'bold');
+  for (let i = 0; i < 3; i++) { // the floor's three fights; the third is the boss
+    const bx = x + 150 + i * 44, by = 56, done = i < f.slot, cur = i === f.slot;
+    ctx.fillStyle = '#0a080d'; ctx.fillRect(bx - 2, by - 2, 34, 24);
+    ctx.fillStyle = done ? '#5a7a3a' : cur ? (i === 2 ? '#c8283c' : '#d9a531') : '#3a2f26'; ctx.fillRect(bx, by, 30, 20);
+    text(i === 2 ? 'C' : String(i + 1), bx + 15, by + 11, 13, cur ? '#1a1208' : '#e6d8bc', 'center', 'bold');
+  }
+  text(f.name, x + 14, 98, 17, f.boss ? '#ff6a6a' : '#e07a86', 'left', 'bold');
+  const turn = s.phase === 'over' ? s.gained : s.phase === 'pick' ? 'Escolha um efeito' : s.turn === 'w' ? 'Sua vez' : 'Inimigo pensando' + '.'.repeat(1 + Math.floor(s.t * 3) % 3);
+  text(turn, x + 14, 126, 17, s.turn === 'w' ? '#fff3d6' : '#e07a86', 'left', 'bold');
+  if (s.check && s.phase !== 'over') text('XEQUE!', x + w - 14, 126, 17, '#ff6a5a', 'right', 'bold');
+  text(`Lance ${Math.floor(s.ply / 2) + 1}  ·  IA ${LEVELS[f.level].name}  ·  Vitórias ${run.wins}`, x + 14, 152, 13, '#b8ab94', 'left');
+  coinGlyph(x + 22, 174, 7); text(`${meta.coins}   (+${run.coins} nesta jornada)`, x + 36, 175, 14, '#f2d27a', 'left', 'bold');
+
+  const ids = Object.keys(run.fx).sort((a, b) => Object.keys(TAGS).indexOf(EFFECT[a].tag) - Object.keys(TAGS).indexOf(EFFECT[b].tag));
+  panel(x, 208, w, 330, `SEUS EFEITOS (${run.picksTaken})`);
+  const tc = {}; for (const id of ids) tc[EFFECT[id].tag] = (tc[EFFECT[id].tag] || 0) + run.fx[id];
+  Object.keys(TAGS).forEach((t, i) => { const bx = x + 26 + i * 54; emblem(t, bx, 262, 22); text(String(tc[t] || 0), bx + 18, 263, 14, tc[t] ? TAGS[t].color : '#5a5048', 'left', 'bold'); });
+  if (!ids.length) wrapText('Nenhum ainda. Você escolhe 1 de 3 no início, a cada eliminação e a cada vitória.', w - 30, 13).forEach((l, i) => text(l, x + 14, 300 + i * 18, 13, '#8f846f', 'left'));
+  const rows = ids.slice(0, 12);
+  rows.forEach((id, i) => {
+    const e = EFFECT[id], y = 296 + i * 19;
+    emblem(e.tag, x + 22, y, 14);
+    text(e.name, x + 36, y + 1, 14, '#f2e6c8', 'left');
+    text(`x${run.fx[id]}`, x + w - 16, y + 1, 14, TAGS[e.tag].color, 'right', 'bold');
+  });
+  if (ids.length > rows.length) text(`+${ids.length - rows.length} outros`, x + 36, 296 + 12 * 19, 13, '#8f846f', 'left');
+
+  panel(x, 554, w, 150, f.boss ? 'PASSIVAS DO CHEFE' : 'PASSIVAS DO OPONENTE');
+  const fids = Object.keys(f.fx);
+  if (!fids.length) text('Nenhuma.', x + 14, 600, 14, '#8f846f', 'left');
+  fids.slice(0, 4).forEach((id, i) => { const e = EFFECT[id], y = 598 + i * 20; emblem(e.tag, x + 22, y, 14); text(e.name, x + 36, y + 1, 14, '#ffb0a8', 'left'); text(`x${f.fx[id]}`, x + w - 16, y + 1, 14, '#ff8a8a', 'right', 'bold'); });
+  if (fids.length > 4) text(`+${fids.length - 4} outras`, x + 36, 678, 13, '#8f846f', 'left');
+  const extra = [];
+  if (f.mods.atk) extra.push(`+${f.mods.atk} atq`);
+  if (f.mods.hpMul > 1.001) extra.push(`HP x${f.mods.hpMul.toFixed(2)}`);
+  text(extra.join('  ·  ') || ' ', x + 14, 692, 13, '#c88a8a', 'left');
+}
+function drawRight() {
+  const s = state, x = 976, w = 288;
+  const pv = previewFor(s.cursor);
+  panel(x, 16, w, 354, pv ? 'PRÉVIA DO DUELO' : 'PEÇA');
+  if (pv && pv.king) {
+    wrapText('O Rei captura sem duelo: a peça sai do tabuleiro na hora.', w - 40, 16).forEach((l, i) => text(l, x + w / 2, 120 + i * 22, 16, '#f2e6c8'));
+  } else if (pv) {
+    const a = s.board[pv.mv.from], d = s.board[pv.mv.capSq], P = pv.P;
+    text(NAMES[a.type], x + 66, 70, 18, '#f2e6c8', 'center', 'bold'); text(NAMES[d.type], x + w - 66, 70, 18, '#e07a86', 'center', 'bold');
+    text('VS', x + w / 2, 80, 22, '#e0b040', 'center', 'bold');
+    hpBar(x + 30, 92, 72, a.hp, P.A.max); hpBar(x + w - 102, 92, 72, d.hp, P.D.max);
+    text(`${a.hp}/${P.A.max}`, x + 66, 114, 13, '#b8ab94'); text(`${d.hp}/${P.D.max}`, x + w - 66, 114, 13, '#b8ab94');
+    const lx = x + 16; let y = 146;
+    statLine(lx, y, 'Seu golpe', `${P.hit} de dano`); y += 24;
+    statLine(lx, y, `Crítico (${pct(P.A.crit)})`, `${P.hitC} de dano`, '#ffcf3a'); y += 24;
+    statLine(lx, y, 'Revide, se sobreviver', `${P.ctr} (crít. ${P.ctrC})`, '#ffb0a0'); y += 24;
+    if (P.thorns) { statLine(lx, y, 'Espinhos do alvo', `-${P.thorns}`, '#8ac8ff'); y += 24; }
+    if (P.pact) { statLine(lx, y, 'Pacto de Sangue', `-${Math.min(P.pact, a.hp - 1)} HP`, '#ff4a5e'); y += 24; }
+    if (s.saves.b > 0) { statLine(lx, y, 'Segunda Chance inimiga', `${s.saves.b}`, '#ffe27a'); y += 24; }
+    y += 8;
+    statLine(lx, y, 'Chance de eliminar', pct(pv.pk), pv.pk >= 0.99 ? '#5fd46a' : pv.pk > 0 ? '#ffcf3a' : '#e2483c'); y += 24;
+    statLine(lx, y, 'Risco de perder sua peça', pct(pv.pd), pv.pd > 0 ? '#e2483c' : '#5fd46a');
+    text(pv.pk >= 0.99 ? 'Golpe certeiro.' : 'Se falhar, sua peça volta para casa.', x + w / 2, 352, 13, '#8f846f');
+  } else {
+    const p = s.cursor >= 0 ? s.board[s.cursor] : null;
+    if (p) {
+      const st = statsAt(s.board, s.cursor, s.R);
+      text(NAMES[p.type], x + 16, 66, 22, p.side === 'w' ? '#f2e6c8' : '#e07a86', 'left', 'bold');
+      text(p.side === 'w' ? 'Sua peça' : 'Peça inimiga', x + w - 16, 68, 15, '#b8ab94', 'right');
+      hpBar(x + 16, 90, w - 32, p.hp, st.max);
+      const lx = x + 16;
+      statLine(lx, 126, 'HP', `${p.hp} / ${st.max}`);
+      statLine(lx, 152, 'Ataque', String(st.atk));
+      statLine(lx, 178, 'Defesa', String(st.def));
+      statLine(lx, 204, 'Crítico', `${pct(st.crit)}  (x${st.critMult})`);
+      let y = 236;
+      if (p.poison > 0) { statLine(lx, y, 'Veneno', `${p.poison} por turno`, '#9cf06a'); y += 24; }
+      if (p.bonus > 0) { statLine(lx, y, 'Ataque ganho na partida', `+${p.bonus}`, '#ffcf3a'); y += 24; }
+      if (p.type === 'k') text('O Rei não duela: cai só por xeque-mate.', x + w / 2, 330, 13, '#c9a35a');
+    } else {
+      const lines = s.phase === 'over' ? ['Fim de partida.'] : [
+        'Clique numa peça sua para ver as casas.',
+        'Alvos vermelhos são capturas: passe o mouse por cima para ver o duelo.',
+        'Cada eliminação dá direito a escolher 1 de 3 efeitos.',
+        'Q / E giram a câmera.',
+      ];
+      let yy = 70;
+      for (const l of lines) { for (const ln of wrapText(l, w - 36, 15)) { text(ln, x + 18, yy, 15, '#cbbfa6', 'left'); yy += 21; } yy += 6; }
+    }
+  }
+  panel(x, 386, w, 318, 'REGISTRO');
+  const colors = { w: '#f2e6c8', b: '#e07a86', sys: '#9fb7c9', warn: '#ffb347', duel: '#ffd27a', pick: '#b8e07a' };
+  const lines = [];
+  for (const e of s.log) for (const l of wrapText(e.t, w - 28, 13)) lines.push([l, colors[e.kind] || '#ccc']);
+  lines.slice(-15).forEach(([l, c], i) => text(l, x + 14, 432 + i * 17.5, 13, c, 'left'));
+}
+function drawPickOverlay(header, sub) {
+  const s = state, P = s.pick, L = pickLayout(P.choices.length);
+  ctx.fillStyle = 'rgba(8,6,12,0.78)'; ctx.fillRect(0, 0, W, H);
+  textO(header, W / 2, 76, 40, '#e0b040');
+  text(sub, W / 2, 124, 17, '#cbbfa6');
+  P.choices.forEach((id, i) => {
+    const e = EFFECT[id], r = L.cards[i], cur = P.cur === i, lv = (run.fx[id] || 0) + 1, tc = TAGS[e.tag].color;
+    const lift = cur ? 8 : 0, y = r.y - lift;
+    ctx.fillStyle = '#0a080d'; ctx.fillRect(r.x - 5, y - 5, r.w + 10, r.h + 10);
+    ctx.fillStyle = e.rare ? '#e0b040' : cur ? tc : '#5a4636'; ctx.fillRect(r.x - 2, y - 2, r.w + 4, r.h + 4);
+    ctx.fillStyle = '#211a27'; ctx.fillRect(r.x + 2, y + 2, r.w - 4, r.h - 4);
+    ctx.fillStyle = tc; ctx.fillRect(r.x + 2, y + 2, r.w - 4, 8);
+    const g = ctx.createRadialGradient(r.x + r.w / 2, y + 86, 6, r.x + r.w / 2, y + 86, 90);
+    g.addColorStop(0, 'rgba(255,255,255,0.10)'); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g; ctx.fillRect(r.x + 2, y + 10, r.w - 4, 150);
+    emblem(e.tag, r.x + r.w / 2, y + 86 + (cur ? Math.sin(P.t * 5) * 3 : 0), 72);
+    text(e.name, r.x + r.w / 2, y + 160, 21, '#f6ecd2', 'center', 'bold');
+    text(`${TAGS[e.tag].name.toUpperCase()}${e.rare ? '  ·  RARO' : ''}`, r.x + r.w / 2, y + 186, 13, e.rare ? '#ffd86a' : tc, 'center', 'bold');
+    text(lv === 1 ? 'Novo' : `Nível ${lv - 1} → ${lv}`, r.x + r.w / 2, y + 208, 14, '#b8ab94', 'center', 'bold');
+    wrapText(e.text(lv), r.w - 36, 15).slice(0, 6).forEach((l, j) => text(l, r.x + r.w / 2, y + 240 + j * 20, 15, '#e6dcc4'));
+    text(String(i + 1), r.x + 20, y + 26, 18, '#e0b040', 'center', 'bold');
+    if (cur) { ctx.strokeStyle = 'rgba(160,230,255,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(r.x - 10, y - 10, r.w + 20, r.h + 20); ctx.setLineDash([]); }
+  });
+  button(L.reroll, `R  Rerolar (${s.rerolls})`, s.rerolls > 0, '#7a9ad0');
+  text('Clique numa carta, ou 1 2 3', W / 2, 668, 14, '#8f846f');
+}
+/** An effect's text as the enemy's: its pieces, not yours. */
+function foeText(e, n) {
+  return e.text(n).replace(/^Suas peças/, 'Peças inimigas').replace(/^Seus golpes/, 'Golpes inimigos').replace(/^Seus revides/, 'Revides inimigos')
+    .replace(/^Seus críticos/, 'Críticos inimigos').replace(/uma peça sua/g, 'uma peça inimiga').replace(/sua peça/g, 'a peça')
+    .replace(/peças suas/g, 'peças inimigas').replace(/peça sua/g, 'peça inimiga');
+}
+function drawIntro() {
+  const s = state, f = s.foe, x = W / 2 - 260, y = 150, w = 520, h = 440;
+  ctx.fillStyle = 'rgba(8,6,12,0.55)'; ctx.fillRect(0, 0, W, H);
+  panel(x, y, w, h);
+  text(`ANDAR ${f.ante}  ·  ${f.boss ? 'CHEFE' : `LUTA ${f.slot + 1} DE 3`}`, W / 2, y + 36, 16, '#c9a35a', 'center', 'bold');
+  textO(f.name, W / 2, y + 86, 38, f.boss ? '#ff5a5a' : '#f2e6c8');
+  text(`IA ${LEVELS[f.level].name}`, W / 2, y + 128, 16, '#b8ab94');
+  const fids = Object.keys(f.fx);
+  text(fids.length ? 'Passivas:' : 'Sem passivas. Por enquanto.', W / 2, y + 166, 16, '#e6d8bc', 'center', 'bold');
+  fids.slice(0, 6).forEach((id, i) => {
+    const e = EFFECT[id], yy = y + 198 + i * 30;
+    emblem(e.tag, x + 60, yy, 20); text(`${e.name} x${f.fx[id]}`, x + 80, yy, 16, '#ffb0a8', 'left', 'bold');
+    wrapText(foeText(e, f.fx[id]), 230, 12).slice(0, 2)
+      .forEach((l, j) => text(l, x + 270, yy - 6 + j * 14, 12, '#a8998a', 'left'));
+  });
+  const extra = [];
+  if (f.mods.atk) extra.push(`+${f.mods.atk} de ataque em todas as peças`);
+  if (f.mods.hpMul > 1.001) extra.push(`HP x${f.mods.hpMul.toFixed(2)}`);
+  if (extra.length) text(extra.join('  ·  '), W / 2, y + h - 104, 15, '#ff8a8a', 'center', 'bold');
+  button(INTRO_BTN, 'Enter  Lutar', true, '#d9a531');
+}
+
+// ---- Hub: coins, permanent upgrades, skins ----------------------------------------------------
+const hub = { preview: null, flash: 0, msg: '' };
+const upRect = i => ({ x: 40, y: 150 + i * 64, w: 380, h: 58 });
+const upBtn = i => ({ x: 40 + 380 - 112, y: 150 + i * 64 + 10, w: 100, h: 38 });
+const skinRect = i => ({ x: 860, y: 150 + i * 72, w: 380, h: 64 });
+const skinBtn = i => ({ x: 860 + 380 - 132, y: 150 + i * 72 + 12, w: 120, h: 40 });
+const HUB_GO = { x: W / 2 - 150, y: 628, w: 300, h: 56 };
+function buyUpgrade(u) {
+  const c = upCost(u);
+  if (upLv(u.id) >= u.max) return;
+  if (meta.coins < c) { hub.msg = 'Moedas insuficientes.'; hub.flash = 1.2; return; }
+  meta.coins -= c; meta.up[u.id] = upLv(u.id) + 1; saveMeta(); snd.coin(); hub.msg = `${u.name} nível ${meta.up[u.id]}!`; hub.flash = 1.2;
+}
+function skinAction(k) {
+  if (meta.skins.includes(k.id)) { meta.skin = k.id; saveMeta(); snd.select(); return; }
+  if (meta.coins < tune.skin_cost) { hub.msg = 'Moedas insuficientes.'; hub.flash = 1.2; return; }
+  meta.coins -= tune.skin_cost; meta.skins.push(k.id); meta.skin = k.id; saveMeta(); snd.coin(); hub.msg = `Skin ${k.name} comprada!`; hub.flash = 1.2;
+}
+function beginRun() { newRun(); startMatch(true); scene = 'play'; hub.preview = null; camYaw = camYawTarget = 0; }
+function updateHub(dt) {
+  hub.flash = Math.max(0, hub.flash - dt);
+  hub.preview = null;
+  SKINS.forEach((k, i) => { if (inR(mouse, skinRect(i))) hub.preview = k.id; });
+  for (const cl of mouse.clicks) {
+    if (cl.up) continue;
+    UPGRADES.forEach((u, i) => { if (inR(cl, upBtn(i))) buyUpgrade(u); });
+    SKINS.forEach((k, i) => { if (inR(cl, skinBtn(i))) skinAction(k); });
+    if (inR(cl, HUB_GO)) { beginRun(); return; }
+  }
+  if (pressed('Enter')) beginRun();
+}
+function drawHub() {
+  ctx.fillStyle = 'rgba(8,6,12,0.25)'; ctx.fillRect(0, 0, W, H);
+  textO('ACAMPAMENTO', W / 2, 52, 40, '#e0b040');
+  coinGlyph(W / 2 - 70, 100, 10); text(`${meta.coins} moedas`, W / 2 - 52, 101, 22, '#f2d27a', 'left', 'bold');
+  text(`Melhor jornada: ${meta.best} vitórias  ·  Jornadas: ${meta.runs}`, W / 2, 130, 14, '#b8ab94');
+  panel(28, 112, 404, 484, 'MELHORIAS PERMANENTES');
+  UPGRADES.forEach((u, i) => {
+    const r = upRect(i), lv = upLv(u.id), maxed = lv >= u.max, c = upCost(u);
+    text(u.name, r.x + 8, r.y + 22, 16, '#f2e6c8', 'left', 'bold');
+    text(u.text(), r.x + 8, r.y + 44, 13, '#b8ab94', 'left');
+    for (let k = 0; k < u.max; k++) { ctx.fillStyle = k < lv ? '#e0b040' : '#3a2f26'; ctx.fillRect(r.x + 180 + k * 16, r.y + 15, 11, 11); }
+    button(upBtn(i), maxed ? 'Máximo' : `${c}`, !maxed && meta.coins >= c, '#d9a531', 16);
+    if (!maxed) coinGlyph(upBtn(i).x + 22, upBtn(i).y + 19, 6);
+  });
+  panel(848, 112, 404, 484, 'SKINS DO SEU EXÉRCITO');
+  SKINS.forEach((k, i) => {
+    const r = skinRect(i), owned = meta.skins.includes(k.id), on = meta.skin === k.id;
+    const sw = c => '#' + c.toString(16).padStart(6, '0');
+    ctx.fillStyle = '#0a080d'; ctx.fillRect(r.x + 6, r.y + 12, 44, 40);
+    ctx.fillStyle = sw(k.body); ctx.fillRect(r.x + 8, r.y + 14, 40, 24); ctx.fillStyle = sw(k.accent); ctx.fillRect(r.x + 8, r.y + 38, 40, 12);
+    text(k.name, r.x + 62, r.y + 24, 16, hub.preview === k.id ? '#ffe7a8' : '#f2e6c8', 'left', 'bold');
+    text(on ? 'Em uso' : owned ? 'Sua' : 'Passe o mouse para ver', r.x + 62, r.y + 46, 13, '#b8ab94', 'left');
+    button(skinBtn(i), on ? 'Em uso' : owned ? 'Usar' : `${tune.skin_cost}`, !on && (owned || meta.coins >= tune.skin_cost), owned ? '#7a9ad0' : '#d9a531', 16);
+    if (!owned) coinGlyph(skinBtn(i).x + 26, skinBtn(i).y + 20, 6);
+  });
+  if (hub.flash > 0) { ctx.globalAlpha = clamp01(hub.flash); text(hub.msg, W / 2, 610, 18, '#ffe7a8', 'center', 'bold'); ctx.globalAlpha = 1; }
+  button(HUB_GO, 'Enter  Nova jornada', true, '#d9a531', 20);
+}
+
+// ---- Scenes -------------------------------------------------------------------------------
+function displayBoard(whiteOnly) {
+  const fake = { fx: { w: {}, b: {} }, mods: { w: playerMods(), b: { atk: 0, def: 0, hp: 0, hpMul: 1 } } };
+  const saved = pieceId; pieceId = 1e6; const b = initialBoard(fake); pieceId = saved;
+  return whiteOnly ? b.map(p => (p && p.side === 'w' ? p : null)) : b;
+}
+const DISPLAY_FULL = displayBoard(false), DISPLAY_ARMY = displayBoard(true);
+function render3D(views, overlayFn) {
+  for (const m of overlays) m.visible = false;
+  for (const d of dots) d.visible = false;
+  if (overlayFn) overlayFn();
+  sync3D(views);
+  animateTorches(clock.now());
+  updateCamera();
+  renderer.render(world, cam);
+}
+const scenes = {
+  figures: {
+    update() {},
+    draw() {
+      const views = [];
+      ['p', 'n', 'b', 'r', 'q', 'k'].forEach((t, i) => {
+        views.push({ key: 'fw' + t, type: t, side: 'w', skin: meta.skin, x: -3.5 + i * 1.4, z: 1.2 });
+        views.push({ key: 'fb' + t, type: t, side: 'b', skin: 'obs', x: -3.5 + i * 1.4, z: -1.6 });
+      });
+      render3D(views);
+      ctx.clearRect(0, 0, W, H);
+      textO('Peças', W / 2, 44, 30, '#e0b040');
+      for (const v of views) { const p = project(v.x, -0.05, v.z + 0.55); text(`${NAMES[v.type]} (${v.side === 'w' ? 'você' : 'inimigo'})`, p.x, p.y + 10, 14, '#f2e6c8', 'center', 'bold'); }
+    },
+  },
+  title: {
+    update() {
+      for (const cl of mouse.clicks) if (!cl.up) { scene = 'hub'; return; }
+      if (pressed('Enter') || pressed('Space')) scene = 'hub';
+    },
+    draw() {
+      const t = clock.now();
+      render3D(boardViews(DISPLAY_FULL));
+      ctx.clearRect(0, 0, W, H);
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(8,6,12,0.85)'); g.addColorStop(0.45, 'rgba(8,6,12,0.35)'); g.addColorStop(1, 'rgba(8,6,12,0.85)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      textO('DUELO DE PEÇAS', W / 2, 110, 68, '#e0b040');
+      text('Um roguelike de xadrez: toda captura é uma luta, e cada luta te dá poder.', W / 2, 170, 21, '#f2e6c8');
+      CONTROLS.forEach((c, i) => text(c, W / 2, 470 + i * 34, 18, '#e0d4bc'));
+      const blink = Math.floor(t * 2) % 2 === 0;
+      text('Enter para começar', W / 2, 640, 26, blink ? '#ffe7a8' : '#c9a35a', 'center', 'bold');
+    },
+  },
+  hub: {
+    update: updateHub,
+    draw() {
+      render3D(boardViews(DISPLAY_ARMY));
+      ctx.clearRect(0, 0, W, H);
+      drawHub();
+    },
+  },
+  play: {
+    update: updatePlay,
+    draw() {
+      const views = playViews();
+      render3D(views, setPlayOverlays);
+      ctx.clearRect(0, 0, W, H);
+      drawPlayHud(views);
+      if (state.phase === 'intro') drawIntro();
+      if (state.phase === 'pick') drawPickOverlay(state.pick.source === 'kill' ? 'Eliminação!' : 'Comece a jornada', state.pick.source === 'kill' ? 'Escolha 1 efeito. Ele vale até o fim da jornada.' : 'Escolha 1 efeito para levar na jornada inteira.');
+    },
+  },
+  reward: {
+    update(dt) {
+      state.t += dt; updateFx(dt); state.reward.t += dt;
+      if (updatePick(dt)) { run.n++; startMatch(false); scene = 'play'; }
+    },
+    draw() {
+      const views = playViews();
+      render3D(views, setPlayOverlays);
+      ctx.clearRect(0, 0, W, H);
+      drawPlayHud(views);
+      const r = state.reward;
+      drawPickOverlay(state.foe.boss ? 'CHEFE DERROTADO!' : 'VITÓRIA!', 'Escolha 1 efeito para a próxima luta.');
+      const line = r.parts.map(([k, v]) => `${k} +${v}`).join('   ·   ');
+      coinGlyph(W / 2 - 14 - ctx.measureText(`+${r.total} moedas`).width / 2, 160, 8);
+      text(`+${r.total} moedas`, W / 2 + 4, 160, 20, '#f2d27a', 'center', 'bold');
+      text(line, W / 2, 576 - 0, 13, '#c9b88a');
+    },
+  },
+  gameover: {
+    update(dt) {
+      state.t += dt; updateFx(dt); state.overT += dt;
+      if (state.overT < 0.4) return;
+      if (pressed('Enter') || clickedIn(GO_BTN.hub)) { scene = 'hub'; return; }
+      if (pressed('KeyR') || clickedIn(GO_BTN.again)) beginRun();
+    },
+    draw() {
+      const views = playViews();
+      render3D(views, setPlayOverlays);
+      ctx.clearRect(0, 0, W, H);
+      drawPlayHud(views);
+      ctx.fillStyle = 'rgba(8,6,12,0.7)'; ctx.fillRect(0, 0, W, H);
+      const x = W / 2 - 280, y = 130;
+      panel(x, y, 560, 440);
+      textO('FIM DA JORNADA', W / 2, y + 60, 46, '#e2483c');
+      text(`${state.result.reason}. ${state.foe.name} venceu.`, W / 2, y + 110, 18, '#f2e6c8');
+      text(`Vitórias: ${run.wins}   ·   Andar ${state.foe.ante}   ·   Eliminações: ${run.kills}`, W / 2, y + 150, 16, '#cbbfa6');
+      coinGlyph(W / 2 - 120, y + 192, 9); text(`${run.coins} moedas ganhas nesta jornada`, W / 2 + 10, y + 193, 18, '#f2d27a', 'center', 'bold');
+      text(`Você tem ${meta.coins} moedas para gastar no acampamento.`, W / 2, y + 224, 15, '#b8ab94');
+      const ids = Object.keys(run.fx);
+      text(`Efeitos coletados: ${ids.length}`, W / 2, y + 262, 15, '#e6d8bc', 'center', 'bold');
+      ids.slice(0, 10).forEach((id, i) => emblem(EFFECT[id].tag, W / 2 - (Math.min(10, ids.length) - 1) * 16 + i * 32, y + 296, 22));
+      button(GO_BTN.hub, 'Enter  Acampamento', true, '#d9a531');
+      button(GO_BTN.again, 'R  Nova jornada', false);
+    },
+  },
+};
+const GO_BTN = { hub: { x: W / 2 - 250, y: 490, w: 240, h: 50 }, again: { x: W / 2 + 10, y: 490, w: 240, h: 50 } };
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  stepCamera(STEP);
+  scenes[scene].update(STEP); hit.clear(); mouse.clicks.length = 0;
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  get run() { return run; },
+  get meta() { return meta; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+newRun(false); startMatch(true);
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
