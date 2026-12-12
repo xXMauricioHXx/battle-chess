@@ -9,6 +9,8 @@ Pedido original: "Quero criar um jogo de xadrez misturado com rpg, a ideia é qu
 
 After play: "Quero mudar a questão de "cartas" ao inves de cartas o jogador escolhera 1 entre 3 efeitos que podem ir de aumentar o dano, aumentar defesa, causar envenenamento nas peças, etc e ao capturar uma peça ele tem direito a escolher mais 1 entre 3 e no final da partida se ele vencer ele ganhará uma quantia em moedas e aparecerá mais 3 efeitos, como se fosse um slay the spire so que de xadrez, a ia(oponente) pode também ter passivas, sendo que a cada 3 oponentes o terceiro tera uma passiva ou varias melhorias para bater de frente com o jogador, parecido com o balatro. A ideia é ir subindo e adquirindo mais passivas, quando o jogador morre ele pode usar as moedas que ganhou para comprar melhorias que gerais. Pensei em as 3 cartas aparecerem no inicio e ao capturar peças. As cartas poderiam seguir uma logica, fazendo o usuário criar builds como: Builds de veneno, Builds de dano, builds de reviver, Builds de defesa, Builds de causar dano a si proprio e com isso ganhar algo. Além disso quero que o jogo seja um isometrico 3d, assim podendo ter skins para as peças"
 
+After play: "Não gostei da posição da camera, daria para modificar mantendo ela vista na parte de tras das peças, que é a meira que um jogador normalmente ve  o tabuleiro durante o jogo"
+
 **Pitch:** Xadrez em que toda captura é uma luta: o cavalo pode quebrar a torre ou ricochetear nela, e os efeitos que você coleta subindo de andar decidem quem vence.
 
 **Genre:** roguelike de xadrez + RPG tático: jornada de oponentes, escolha de 1 entre 3 efeitos, chefes a cada 3 lutas, loja permanente (board-and-abstract + tactical-rpg + roguelike deckbuilder)
@@ -22,9 +24,9 @@ After play: "Quero mudar a questão de "cartas" ao inves de cartas o jogador esc
 **Intent:**
 
 ## Look and references
-- Look: 3D isométrico (three.js, câmera ortográfica a 35°, gira de 90 em 90° com Q/E). Tabuleiro de pedra clara e escura com moldura dourada, tochas com luz quente, sombras. Peças torneadas em 3D com silhueta própria por tipo; lado do jogador em skins (Marfim Real, Cristal Glacial, Bronze Antigo, Jade Imperial, Osso e Sombra), inimigo em obsidiana e carmesim, chefe com brilho vermelho. Ciano para casas de movimento, vermelho para capturas. HUD 2D por cima: barras de HP só em peças feridas, envenenadas ou sob o cursor; números e faíscas saltam no duelo. Cada build tem um emblema desenhado: espada (dano), frasco (veneno), escudo (defesa), ankh (reviver), gota (sangue).
+- Look: 3D (three.js, câmera ortográfica atrás das suas peças, a 45° acima do tabuleiro; gira de 90 em 90° com Q/E). Tabuleiro de pedra clara e escura com moldura dourada, tochas com luz quente, sombras. Peças torneadas em 3D com silhueta própria por tipo; lado do jogador em skins (Marfim Real, Cristal Glacial, Bronze Antigo, Jade Imperial, Osso e Sombra), inimigo em obsidiana e carmesim, chefe com brilho vermelho. Ciano para casas de movimento, vermelho para capturas. HUD 2D por cima: barras de HP só em peças feridas, envenenadas ou sob o cursor; números e faíscas saltam no duelo. Cada build tem um emblema desenhado: espada (dano), frasco (veneno), escudo (defesa), ankh (reviver), gota (sangue).
 - References: Into the Breach (ameaça legível no grid), Fire Emblem (prévia de dano dos dois lados), Slay the Spire (escolha 1 de 3 e subida), Balatro (chefe a cada 3 lutas com regras próprias). *(you said: Slay the Spire, Balatro)*
-- View: 3D isométrico · Camera: ortográfica, vista isométrica, gira em passos de 90°.
+- View: 3D · Camera: ortográfica, atrás das suas peças como um jogador vê o tabuleiro, inclinada a 45°; gira em passos de 90°.
 
 ## First minute
 Título, depois o acampamento (moedas, melhorias permanentes, skins). Nova jornada: o primeiro oponente aparece (andar 1, luta 1 de 3) e você escolhe 1 de 3 efeitos. Você abre o jogo; por volta do lance 3-4 aparece a primeira captura, com a prévia do duelo. Ao eliminar uma peça, a partida para e vêm mais 3 efeitos, puxados para a build que você já começou. Vencendo, ganha moedas e mais uma escolha, e sobe para o próximo oponente.
@@ -52,7 +54,7 @@ Três lutas por andar; a terceira é um chefe. O oponente ganha passivas (do mes
 - [x] Veneno por acúmulo, Segunda Chance, Ressurreição, Espinhos, Vampirismo, Mártir, Pacto de Sangue, Fúria, Ouro Rubro.
 - [x] Jornada: 3 lutas por andar, a terceira um chefe; o oponente ganha passivas e força a cada andar.
 - [x] Moedas por vitória (andar, chefe, peças de pé, Ouro Rubro) e acampamento com 7 melhorias permanentes e 5 skins, guardados no navegador.
-- [x] 3D isométrico com peças torneadas, tochas, sombras e câmera que gira.
+- [x] 3D com peças torneadas, tochas, sombras e câmera atrás das suas peças, que gira.
 - [x] Fim da jornada com resumo e volta ao acampamento.
 
 ## Your systems

@@ -115,8 +115,8 @@ window.CONFIG = {
   anim_counter: { value: 0.35, min: 0.05, max: 2, step: 0.05 },
   anim_return:  { value: 0.25, min: 0.05, max: 1, step: 0.01 },
   end_delay:    { value: 1.6,  min: 0,    max: 5, step: 0.1 },
-  cam_zoom:     { value: 56,   min: 30,   max: 100, step: 1 },     // pixels per square
-  cam_pitch:    { value: 35,   min: 20,   max: 70, step: 1 },      // degrees above the board
+  cam_zoom:     { value: 64,   min: 30,   max: 100, step: 1 },     // pixels per square
+  cam_pitch:    { value: 45,   min: 20,   max: 70, step: 1 },      // degrees above the board
   cam_turn:     { value: 0.35, min: 0.05, max: 2, step: 0.05 },    // seconds for a Q/E turn
 
   // ---- Rules ----

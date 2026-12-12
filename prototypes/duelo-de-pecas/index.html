@@ -881,7 +881,7 @@ const world = new THREE.Scene();
 world.background = new THREE.Color(0x0d0b11);
 world.fog = new THREE.Fog(0x0d0b11, 42, 90);
 const cam = new THREE.OrthographicCamera(-10, 10, 6, -6, 0.1, 200);
-let camYaw = Math.PI / 4, camYawTarget = Math.PI / 4, camShake = 0;
+let camYaw = 0, camYawTarget = 0, camShake = 0; // yaw 0: behind your pieces
 world.add(new THREE.HemisphereLight(0x8a7ab0, 0x1a1210, 0.9));
 const sun = new THREE.DirectionalLight(0xffd6a0, 1.6);
 sun.position.set(-6, 12, 5); sun.castShadow = true;
@@ -911,7 +911,7 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshSta
 ground.rotation.x = -Math.PI / 2; ground.position.y = -0.62; ground.receiveShadow = true; world.add(ground);
 // torches at the four corners
 const torches = [];
-for (const [x, z] of [[5.3, -5.3], [-5.3, 5.3]]) {
+for (const [x, z] of [[-4.95, -5.3], [4.95, -5.3]]) {
   const g = new THREE.Group(); g.position.set(x, -0.6, z);
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 1.6, 8), new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.9 }));
   pole.position.y = 0.8; g.add(pole);
@@ -1046,8 +1046,8 @@ let titleT = 0;
 /** The camera each scene wants, set on the step so a click and the picture agree. */
 function stepCamera(dt) {
   camShake = scene === 'play' && state ? state.shake : 0;
-  if (scene === 'title') { titleT += dt; camYaw = camYawTarget = Math.PI / 4 + titleT * 0.12; camZoomK = 0.95; return; }
-  if (scene === 'hub') { camYaw = camYawTarget = Math.PI / 4; camZoomK = 0.62; return; }
+  if (scene === 'title') { titleT += dt; camYaw = camYawTarget = Math.sin(titleT * 0.15) * 0.5; camZoomK = 0.85; return; }
+  if (scene === 'hub') { camYaw = camYawTarget = 0; camZoomK = 0.6; return; }
   if (scene === 'figures') { camYaw = camYawTarget = 0; camZoomK = 1; return; }
   camZoomK = 1;
   if (pressed('KeyQ')) camYawTarget -= Math.PI / 2;
@@ -1386,7 +1386,7 @@ function skinAction(k) {
   if (meta.coins < tune.skin_cost) { hub.msg = 'Moedas insuficientes.'; hub.flash = 1.2; return; }
   meta.coins -= tune.skin_cost; meta.skins.push(k.id); meta.skin = k.id; saveMeta(); snd.coin(); hub.msg = `Skin ${k.name} comprada!`; hub.flash = 1.2;
 }
-function beginRun() { newRun(); startMatch(true); scene = 'play'; hub.preview = null; }
+function beginRun() { newRun(); startMatch(true); scene = 'play'; hub.preview = null; camYaw = camYawTarget = 0; }
 function updateHub(dt) {
   hub.flash = Math.max(0, hub.flash - dt);
   hub.preview = null;
